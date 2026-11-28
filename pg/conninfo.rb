@@ -1,6 +1,8 @@
 # Connection settings as libpq reads them: a conninfo string
 # ("host=db port=5432 dbname=app") or a postgres:// URI, parsed as
-# PQconninfoParse parses it.
+# PQconninfoParse parses it, then resolved for a connection as libpq
+# resolves it: a setting given explicitly, else its PG* environment
+# variable, else libpq's default.
 #
 # Pure Ruby with no FFI, so the tests run it on CRuby and on Spinel.
 # Error messages name the setting, never a value that may be secret.
@@ -37,6 +39,13 @@ class PgConnInfo
   # Shown as [redacted] by inspect.
   SECRETS = ["password", "sslpassword", "scram_client_key", "scram_server_key", "oauth_client_secret"]
 
+  # Settings this client can't honor yet, with the values it can (none:
+  # the setting must be unset). libpq's default is always among them.
+  LIMITS = ("sslmode=disable,allow,prefer sslnegotiation=postgres sslcertmode=disable,allow " +
+    "gssencmode=disable,prefer channel_binding=disable,prefer target_session_attrs=any " +
+    "min_protocol_version=3.0 replication=false,off,no,0 client_encoding=UTF8,utf8,UTF-8,utf-8 " +
+    "service= passfile= require_auth= requirepeer=").split(" ")
+
   def self.parse(str)
     info = PgConnInfo.new
     if str.start_with?("postgresql://")
@@ -46,6 +55,22 @@ class PgConnInfo
     else
       info.parse_pairs(str)
     end
+    info
+  end
+
+  # PG.connect's arguments, as the pg gem combines them: a Hash of
+  # settings, or a string, where one without "=" or "://" names the
+  # host; keywords override either.
+  def self.from_args(conninfo, settings)
+    info = PgConnInfo.new
+    if conninfo.is_a?(Hash)
+      info.set_all(conninfo)
+    elsif conninfo.include?("=") || conninfo.include?("://")
+      info = PgConnInfo.parse(conninfo)
+    elsif conninfo != ""
+      info.set("host", conninfo)
+    end
+    info.set_all(settings)
     info
   end
 
@@ -74,6 +99,12 @@ class PgConnInfo
     value = value.start_with?("1") ? "require" : "prefer" if key == "requiressl"
     @vals[i] = value
     @given[i] = 1
+    self
+  end
+
+  # Keys may be Symbols; nil is "", as the gem quotes it.
+  def set_all(settings)
+    settings.each { |k, v| set(k.to_s, v.nil? ? "" : v.to_s) }
     self
   end
 
@@ -112,6 +143,95 @@ class PgConnInfo
 
   def pretty_print(q)
     q.text(inspect)
+  end
+
+  # -- resolved for a connection --------------------------------------------
+
+  # Given, else the environment, else "" (libpq's default applies).
+  def setting(key)
+    i = slot(key)
+    return @vals[i] if @given[i] == 1
+    env = KEYWORDS[i * 2 + 1]
+    env == "-" ? "" : ENV.fetch(env, "")
+  end
+
+  # Where to connect: hostaddr, else host; a host starting with "/" is a
+  # unix socket directory. libpq's default is its socket directory, /tmp.
+  def host
+    h = setting("hostaddr")
+    h = setting("host") if h == ""
+    h == "" ? "/tmp" : h
+  end
+
+  def port
+    p = setting("port")
+    return 5432 if p == ""
+    ok = p.bytesize <= 5
+    p.each_byte { |b| ok = false if b < 48 || b > 57 }
+    raise_bad("invalid port number \"" + p + "\"") if !ok || p.to_i < 1 || p.to_i > 65535
+    p.to_i
+  end
+
+  # libpq takes the operating system's user name; this reads $USER.
+  def user
+    u = setting("user")
+    u = ENV.fetch("USER", "") if u == ""
+    u == "" ? "postgres" : u
+  end
+
+  def dbname
+    d = setting("dbname")
+    d == "" ? user : d
+  end
+
+  def password
+    setting("password")
+  end
+
+  # Name/value pairs for the StartupMessage, so the server applies them
+  # with no SET round trip: options (e.g. "-c TimeZone=UTC") and
+  # application_name, else fallback_application_name.
+  def startup_params
+    out = [""]
+    out.delete_at(0)
+    o = setting("options")
+    if o != ""
+      out.push("options")
+      out.push(o)
+    end
+    app = setting("application_name")
+    app = setting("fallback_application_name") if app == ""
+    if app != ""
+      out.push("application_name")
+      out.push(app)
+    end
+    out
+  end
+
+  # Refuse, before any socket opens, what this client can't honor yet.
+  def check!
+    LIMITS.each do |limit|
+      eq = limit.index("=").to_i
+      key = limit[0, eq]
+      allowed = limit[eq + 1, limit.length - eq - 1]
+      v = setting(key)
+      next if v == "" || allowed.split(",").include?(v)
+      raise_bad(key + " is not supported yet") if allowed == ""
+      raise_bad(key + "=" + v + " is not supported yet (supported: " + allowed + ")" + tls_note(key))
+    end
+    if setting("sslrootcert") == "system"
+      raise_bad("sslrootcert=system is not supported yet" + tls_note("ssl"))
+    end
+    ["host", "hostaddr", "port"].each do |key|
+      raise_bad("multi-host lists are not supported yet (" + key + ")") if setting(key).include?(",")
+    end
+    port
+    nil
+  end
+
+  def tls_note(key)
+    return "" if !key.start_with?("ssl")
+    "; TLS is not implemented: prefer and allow connect without it, as libpq does when the server refuses SSL"
   end
 
   def raise_bad(message)

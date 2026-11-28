@@ -1,0 +1,85 @@
+# Connecting by URL, conninfo, keywords and PG* variables, against a
+# server with SCRAM auth listening on 127.0.0.1, ::1 and a unix socket
+# in `dir`, whose TimeZone is Etc/UTC. test/live_conninfo_test.rb runs
+# it on Spinel. The pg gem
+# prints the same lines (load the gem, not this package):
+#
+#   ruby -e 'require "pg"; require "./test/support/conninfo_live_cases"
+#            run_live_conninfo(port, dir, password, password_in_uri)'
+#
+# Only placeholder passwords. A refusal prints "refused": the classes
+# differ for auth failures (see README, Server errors).
+
+LIVE_ENV = ["PGHOST", "PGHOSTADDR", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGAPPNAME",
+  "PGOPTIONS", "PGSSLMODE", "PGSERVICE", "PGPASSFILE", "PGCLIENTENCODING", "PGTARGETSESSIONATTRS"]
+
+def live_show(label, c)
+  app = c.exec("SHOW application_name").getvalue(0, 0).to_s
+  tz = c.exec("SHOW TimeZone").getvalue(0, 0).to_s
+  path = c.exec("SHOW search_path").getvalue(0, 0).to_s
+  addr = c.exec("SELECT coalesce(host(inet_server_addr()), 'unix'), current_user, current_database()")
+  puts label + " app=" + app + " tz=" + tz + " search_path=" + path + " via=" + addr.getvalue(0, 0).to_s +
+    " user=" + addr.getvalue(0, 1).to_s + " db=" + addr.getvalue(0, 2).to_s
+  c.close
+end
+
+def live_try(label, conninfo)
+  begin
+    c = PG.connect(conninfo)
+    live_show(label, c)
+  rescue PG::Error
+    puts label + " refused"
+  end
+end
+
+def run_live_conninfo(port, dir, password, password_in_uri)
+  LIVE_ENV.each { |n| ENV.delete(n) }
+  p = port.to_s
+  creds = "spinel_test:" + password_in_uri + "@"
+
+  live_try("tcp_url     ", "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=web" +
+    "&options=-c%20TimeZone%3DPacific/Chatham%20-c%20search_path%3Dapp,public")
+  live_try("ipv6_url    ", "postgres://" + creds + "[::1]:" + p + "/postgres?application_name=v6")
+  live_try("unix_query  ", "postgresql:///postgres?host=" + dir + "&port=" + p + "&user=spinel_test" +
+    "&password=" + password_in_uri + "&application_name=sock&options=-c%20TimeZone%3DUTC")
+  live_try("unix_netloc ", "postgresql://" + creds + dir.gsub("/", "%2F") + ":" + p + "/postgres?application_name=netloc")
+  live_try("conninfo    ", "host=127.0.0.1 port=" + p + " dbname=postgres user=spinel_test password='" +
+    password + "' application_name='kv app' options='-c TimeZone=Asia/Kolkata'")
+
+  c = PG.connect(host: dir, port: port, dbname: "postgres", user: "spinel_test", password: password, application_name: "kw")
+  live_show("keywords    ", c)
+  c = PG.connect({"host" => "127.0.0.1", "port" => port, "dbname" => "postgres", "user" => "spinel_test",
+    "password" => password, "application_name" => "hash"})
+  live_show("hash_arg    ", c)
+  c = PG.connect("postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=web",
+    application_name: "override", options: "-c TimeZone=UTC")
+  live_show("str_and_kw  ", c)
+
+  ENV["PGHOST"] = dir
+  ENV["PGPORT"] = p
+  ENV["PGUSER"] = "spinel_test"
+  ENV["PGPASSWORD"] = password
+  ENV["PGDATABASE"] = "postgres"
+  ENV["PGAPPNAME"] = "envapp"
+  ENV["PGOPTIONS"] = "-c TimeZone=America/Lima"
+  c = PG.connect
+  live_show("env_only    ", c)
+  live_try("env_and_url ", "postgresql://127.0.0.1/?application_name=url")
+  c = PG.connect(dir)
+  live_show("env_host_arg", c)
+  c = PG.connect(fallback_application_name: "fb")
+  live_show("env_over_fb ", c)
+  ENV.delete("PGAPPNAME")
+  c = PG.connect(fallback_application_name: "fb")
+  live_show("fb_only     ", c)
+
+  ENV["PGPASSWORD"] = "wrong-placeholder"
+  live_try("url_pw_wins ", "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=pw")
+  live_try("env_pw_wrong", "postgresql://spinel_test@127.0.0.1:" + p + "/postgres")
+  LIVE_ENV.each { |n| ENV.delete(n) }
+
+  ["disable", "allow", "prefer", "require"].each do |mode|
+    live_try("sslmode_" + mode.ljust(7), "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=" + mode + "&sslmode=" + mode)
+  end
+  live_try("wrong_pw    ", "postgresql://spinel_test:wrong-placeholder@127.0.0.1:" + p + "/postgres")
+end

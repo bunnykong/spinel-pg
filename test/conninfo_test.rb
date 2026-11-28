@@ -1,9 +1,12 @@
 # Connection settings, dual-runtime. PG.parse_conninfo against what
-# libpq 18's PQconninfoParse returns for each case (the table is in
+# libpq 18's PQconninfoParse returns for each case; PG* variables and
+# defaults against what libpq resolves (both tables are in
 # test/support/conninfo_cases.rb, which test/support/conninfo_oracle.rb
-# checks against libpq), then what is redacted. Passwords are
-# placeholders.
+# checks against libpq); then the string-plus-keywords forms, what is
+# refused, what is redacted, and the StartupMessage the settings make.
+# Passwords are placeholders.
 require "pg/conninfo"
+require "pg/client"
 require_relative "support/conninfo_cases"
 
 def ci_check(name, passed)
@@ -28,6 +31,49 @@ def ci_parse(input)
   r
 end
 
+def ci_pairs(params)
+  out = [""]
+  out.delete_at(0)
+  i = 0
+  while i + 1 < params.length
+    out.push(params[i] + "=" + params[i + 1])
+    i += 2
+  end
+  out.join(",")
+end
+
+def ci_resolved(info)
+  h = info.setting("host")
+  h = info.setting("hostaddr") if h == ""
+  h = "/tmp" if h == ""
+  "host=[" + h + "] port=[" + info.port.to_s + "] user=[" + info.user + "] dbname=[" + info.dbname +
+    "] password=[" + info.password + "] startup=[" + ci_pairs(info.startup_params) + "]"
+end
+
+# The message PG::ConnectionBad carries, or "" when nothing is refused.
+def ci_refusal(info_source)
+  msg = ""
+  begin
+    PG.parse_conninfo(info_source).check!
+  rescue PG::ConnectionBad => e
+    msg = e.message
+  end
+  msg
+end
+
+ENV_NAMES = [""]
+ENV_NAMES.delete_at(0)
+k = 1
+while k < PgConnInfo::KEYWORDS.length
+  ENV_NAMES.push(PgConnInfo::KEYWORDS[k]) if PgConnInfo::KEYWORDS[k] != "-"
+  k += 2
+end
+
+def ci_clear_env
+  ENV_NAMES.each { |n| ENV.delete(n) }
+  ENV["USER"] = "<os user>"
+end
+
 # -- parsing: every case in the table ------------------------------------
 
 mismatches = 0
@@ -49,6 +95,92 @@ changed = PG.parse_conninfo("password=PLACEHOLDER-PW host=h")
 changed.keys.each { |k| k.upcase! }
 ci_check("keys_are_copies", changed.keys.join(",") == "password,host" && !changed.inspect.include?("PLACEHOLDER") &&
   PG.parse_conninfo("password=x")["password"] == "x")
+
+# -- resolution: explicit, then PG* variables, then libpq's defaults -------
+
+mismatches = 0
+i = 0
+while i < CONNINFO_RESOLVE.length
+  ci_clear_env
+  CONNINFO_RESOLVE[i + 1].split(";").each do |pair|
+    eq = pair.index("=").to_i
+    ENV[pair[0, eq]] = pair[eq + 1, pair.length - eq - 1]
+  end
+  got = ci_resolved(PG.parse_conninfo(CONNINFO_RESOLVE[i]))
+  if got != CONNINFO_RESOLVE[i + 2]
+    puts "MISMATCH " + CONNINFO_RESOLVE[i] + " / " + CONNINFO_RESOLVE[i + 1] + " => " + got
+    mismatches += 1
+  end
+  i += 3
+end
+ci_check("resolve_cases_" + (CONNINFO_RESOLVE.length / 3).to_s, mismatches == 0)
+ci_clear_env
+
+ci_check("connects_to_hostaddr", PG.parse_conninfo("host=/var/run/postgresql hostaddr=192.0.2.1").host == "192.0.2.1")
+ci_check("default_socket_dir", PG.parse_conninfo("").host == "/tmp" && PG.parse_conninfo("").port == 5432)
+ci_check("unix_socket_query", PG.parse_conninfo("postgresql:///app?host=/var/run/postgresql").host == "/var/run/postgresql")
+
+# -- PG.connect's string and keywords (the pg gem's parse_connect_args) ---
+
+ci_check("args_keywords_override",
+  ci_render(PgConnInfo.from_args("postgresql://h/d?application_name=a", {application_name: "b", port: 5440})) ==
+  "dbname=[d] host=[h] port=[5440] application_name=[b]")
+ci_check("args_keywords_only",
+  ci_render(PgConnInfo.from_args("", {host: "db", port: 5432, dbname: "app", user: "u", password: "p w'\\x"})) ==
+  "user=[u] password=[p w'\\x] dbname=[app] host=[db] port=[5432]")
+ci_check("args_host_only_dir", ci_render(PgConnInfo.from_args("/var/run/postgresql", {})) == "host=[/var/run/postgresql]")
+ci_check("args_host_only_name", ci_render(PgConnInfo.from_args("db.internal", {dbname: "app"})) == "dbname=[app] host=[db.internal]")
+ci_check("args_nil_is_empty", ci_render(PgConnInfo.from_args("host=a", {host: nil})) == "host=[]")
+ci_check("args_string_key", ci_render(PgConnInfo.from_args("host=a", {"host" => "b"})) == "host=[b]")
+ci_check("args_hash", ci_render(PgConnInfo.from_args({"host" => "a", port: 1}, {})) == "host=[a] port=[1]")
+ci_check("args_requiressl", ci_render(PgConnInfo.from_args("", {requiressl: 1})) == "sslmode=[require]")
+bad = ""
+begin
+  PgConnInfo.from_args("", {bogus: 1})
+rescue PG::ConnectionBad => e
+  bad = e.message
+end
+ci_check("args_unknown_keyword", bad == "pg: invalid connection option \"bogus\"")
+
+# -- refused before any socket opens ----------------------------------------
+
+refused = [
+  "sslmode=require", "sslmode=require", "sslmode=verify-ca", "sslmode=verify-ca",
+  "sslmode=verify-full", "sslmode=verify-full", "sslmode=bogus", "sslmode=bogus",
+  "postgresql://h/d?ssl=true", "sslmode=require", "requiressl=1", "sslmode=require",
+  "sslnegotiation=direct", "sslnegotiation=direct", "sslcertmode=require", "sslcertmode=require",
+  "sslrootcert=system", "sslrootcert=system", "gssencmode=require", "gssencmode=require",
+  "channel_binding=require", "channel_binding=require", "target_session_attrs=read-write", "target_session_attrs=read-write",
+  "min_protocol_version=3.2", "min_protocol_version=3.2", "replication=database", "replication=database",
+  "client_encoding=LATIN1", "client_encoding=LATIN1", "service=mysvc", "service is not supported",
+  "passfile=/etc/pgpass", "passfile is not supported", "require_auth=scram-sha-256", "require_auth is not supported",
+  "requirepeer=postgres", "requirepeer is not supported", "host=a,b", "multi-host lists are not supported yet (host)",
+  "port=5432,5433", "multi-host lists are not supported yet (port)", "hostaddr=10.0.0.1,10.0.0.2", "(hostaddr)",
+  "postgresql://h1,h2/d", "(host)", "port=abc", "invalid port number \"abc\"", "port=0", "invalid port number",
+  "port=70000", "invalid port number", "port=-1", "invalid port number",
+]
+i = 0
+while i < refused.length
+  ci_check("refuse " + refused[i], ci_refusal(refused[i]).include?(refused[i + 1]))
+  i += 2
+end
+ci_check("refuse_tls_note", ci_refusal("sslmode=require").include?("TLS is not implemented"))
+
+ENV["PGSSLMODE"] = "verify-full"
+ci_check("refuse_env_sslmode", ci_refusal("host=db").include?("sslmode=verify-full"))
+ci_check("explicit_beats_env_sslmode", ci_refusal("host=db sslmode=disable") == "")
+ci_clear_env
+ENV["PGSERVICE"] = "mysvc"
+ci_check("refuse_env_service", ci_refusal("").include?("service is not supported"))
+ci_clear_env
+ENV["PGPASSFILE"] = "/etc/pgpass"
+ci_check("refuse_env_passfile", ci_refusal("").include?("passfile is not supported"))
+ci_clear_env
+
+accepted = ["", "sslmode=disable", "sslmode=allow", "sslmode=prefer", "gssencmode=disable",
+  "channel_binding=disable", "client_encoding=UTF8", "target_session_attrs=any", "replication=false",
+  "sslrootcert=/etc/ssl/root.crt", "connect_timeout=5 keepalives=1", "postgresql://[::1]:5433/d"]
+accepted.each { |s| ci_check("accept " + s, ci_refusal(s) == "") }
 
 # -- secrets stay out of inspect and error messages ------------------------
 
@@ -109,12 +241,15 @@ leaks = [
   "postgresql://h/d?password=MARKA&ssl=MARKB", "invalid URI query parameter at offset",
   "requiressl=1\0MARKA", "a NUL byte in requiressl",
   "postgresql://h/d?requiressl=1\0MARKA", "a NUL byte in requiressl",
+  "password=MARKA port=abc", "invalid port number",
+  "password=MARKA host=a,b", "multi-host lists are not supported yet",
+  "postgresql://u:MARKA@h/d?sslmode=require", "sslmode=require is not supported yet",
 ]
 i = 0
 while i < leaks.length
   msg = ""
   begin
-    PG.parse_conninfo(leaks[i])
+    PG.parse_conninfo(leaks[i]).check!
   rescue PG::ConnectionBad => e
     msg = e.message
   end
@@ -162,3 +297,57 @@ ci_check("long_values_parse", kv["options"] == "a" * 65536 && kv["application_na
 short_s = ci_seconds(ci_long(4096))
 long_s = ci_seconds(long)
 ci_check("long_values_linear", long_s < short_s * 32 + 0.005)
+
+# -- the settings ride in the StartupMessage --------------------------------
+
+def ci_startup_bytes(pairs)
+  z = "\0".b
+  body = PgWire.be32(196608) + "user".b + z + "u".b + z + "database".b + z + "d".b + z
+  i = 0
+  while i + 1 < pairs.length
+    body = body + pairs[i].b + z + pairs[i + 1].b + z
+    i += 2
+  end
+  body = body + "client_encoding".b + z + "UTF8".b + z + z
+  PgWire.be32(body.bytesize + 4) + body
+end
+
+none = PG.parse_conninfo("").startup_params
+ci_check("startup_unchanged_without_params", PgWire.startup("u", "d") == ci_startup_bytes(none) && PgWire.startup("u", "d", none) == PgWire.startup("u", "d"))
+info = PG.parse_conninfo("postgresql://u@h/d?application_name=web&options=-c%20TimeZone%3DUTC%20-c%20search_path%3Dapp")
+params = info.startup_params
+ci_check("startup_params", ci_pairs(params) == "options=-c TimeZone=UTC -c search_path=app,application_name=web")
+ci_check("startup_bytes", PgWire.startup(info.user, info.dbname, params) == ci_startup_bytes(params))
+
+class CiTransport
+  def initialize(reply)
+    @reply = reply
+    @sent = false
+    @written = "".b
+  end
+
+  def write(data)
+    @written = @written + data.b
+    data.bytesize
+  end
+
+  def read_some(max)
+    return "".b if @sent
+    @sent = true
+    @reply
+  end
+
+  def close
+    0
+  end
+
+  def written
+    @written
+  end
+end
+
+trust = "R".b + PgWire.be32(8) + PgWire.be32(0) + "Z".b + PgWire.be32(5) + "I".b
+t = CiTransport.new(trust)
+c = PgClientCore.new(t, info.user, info.dbname, info.password, "nonce", "h", 5432, params)
+c.connect!
+ci_check("one_round_trip", c.ready? && t.written == PgWire.startup("u", "d", params))

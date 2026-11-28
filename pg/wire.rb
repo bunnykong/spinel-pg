@@ -44,10 +44,17 @@ module PgWire
   # -- frontend messages -------------------------------------------------
 
   # StartupMessage: no type byte; length + protocol 3.0 + params.
-  def self.startup(user, database)
+  # `params` holds further name/value pairs, flattened (options,
+  # application_name): the server applies them with no extra round trip.
+  def self.startup(user, database, params = [])
     body = be32(196608)
     body = body + "user" + zero + user.b + zero
     body = body + "database" + zero + database.b + zero
+    i = 0
+    while i + 1 < params.length
+      body = body + params[i].b + zero + params[i + 1].b + zero
+      i += 2
+    end
     body = body + "client_encoding" + zero + "UTF8" + zero
     body = body + zero
     be32(body.bytesize + 4) + body

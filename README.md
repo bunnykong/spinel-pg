@@ -64,8 +64,53 @@ info.inspect       # => #<PgConnInfo user="app" password=[redacted] ...>
   unquoted space, or raw `&` and `=`, makes its tail read as a keyword. `inspect` and `pretty_print` redact the
   password, `sslpassword`, the SCRAM keys and `oauth_client_secret`.
 
-`test/support/conninfo_cases.rb` holds 100 inputs with libpq's answers;
-`test/conninfo_test.rb` checks this parser against them on both runtimes.
+`PG.connect` takes the pg gem's forms as well as the positional one:
+
+```ruby
+PG.connect(ENV["DATABASE_URL"])                       # a URI or key=value string
+PG.connect("postgresql:///app?host=/var/run/postgresql")
+PG.connect("host=db dbname=app", options: "-c TimeZone=UTC")   # keywords override the string
+PG.connect(host: "db", port: 5432, dbname: "app", user: "app", application_name: "web")
+PG.connect({"host" => "db", "dbname" => "app"})                # a Hash of settings
+PG.connect("127.0.0.1", 5432, "app", "app", "secret")          # positional, unchanged
+```
+
+What the string and keywords leave out comes from libpq's environment
+variables (`PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
+`PGDATABASE`, `PGAPPNAME`, `PGOPTIONS` and the rest of libpq's list), then
+from libpq's defaults: port 5432, the socket directory `/tmp`, the user
+from `$USER` (libpq asks the operating system), and a database named
+after the user. As in libpq, a setting given as an empty string counts as
+given: `host=''` takes the default, not `PGHOST`. A `hostaddr` is where
+the client connects. A single string with no `=` or `://` is a host, as
+in the gem. The positional form reads no environment.
+
+`options` and `application_name` (else `PGAPPNAME`, else
+`fallback_application_name`) travel in the StartupMessage, so
+`options: "-c TimeZone=UTC -c search_path=app,public"` costs no round
+trip after connecting.
+
+These are refused with `PG::ConnectionBad` before any socket opens:
+
+- `sslmode` `require`, `verify-ca` and `verify-full`, `sslnegotiation=direct`,
+  `sslcertmode=require` and `sslrootcert=system`, because TLS is not
+  implemented. `disable`, `allow` and `prefer` connect without TLS, as
+  libpq does when the server refuses SSL. Against a server that offers
+  SSL, libpq's `prefer`, its default, would encrypt; this client does not.
+- Multi-host lists in `host`, `hostaddr` or `port`.
+- `service` and `passfile` (and `PGSERVICE`, `PGPASSFILE`); `~/.pgpass` is
+  not read.
+- `require_auth`, `requirepeer`, `replication`, `target_session_attrs`
+  other than `any`, `gssencmode` or `channel_binding` set to `require`,
+  `min_protocol_version` above 3.0, and `client_encoding` other than UTF8.
+
+Other libpq keywords are accepted and have no effect yet:
+`connect_timeout`, the keepalive settings, `tcp_user_timeout`,
+`load_balance_hosts`, the GSS and OAuth settings, and the TLS file
+settings, which libpq also leaves unused without TLS.
+
+`test/support/conninfo_cases.rb` holds 100 inputs and 13 resolution cases
+with libpq's answers; `test/conninfo_test.rb` checks them on both runtimes.
 
 `ftype(column)` reports the PostgreSQL type OID from the result's
 RowDescription, including zero-row results. Column indexes are zero-based.
@@ -192,7 +237,8 @@ spin test    # wire, scram + client lanes also run under CRuby and must match
 ```
 
 The live lanes (`live_test`, `live_scram_test`, `live_extended_test`,
-`live_errors_test`, `live_overlap_test`, `live_cmd_tuples_test`)
+`live_errors_test`, `live_overlap_test`, `live_cmd_tuples_test`,
+`live_conninfo_test`)
 initdb throwaway instances on private ports and tear them down; they need
 `initdb`/`pg_ctl`/`postgres` on PATH (brew:
 `/opt/homebrew/opt/postgresql@17/bin`). Snapshots committed.
@@ -203,7 +249,9 @@ also run through the pg gem: require that file and call
 UTF8/C-locale database for direct comparison with `live_cmd_tuples_test.rb`.
 
 `ruby test/support/conninfo_oracle.rb` checks the expectations in
-`test/support/conninfo_cases.rb` against libpq itself through the pg gem.
+`test/support/conninfo_cases.rb` and the keyword cases against libpq
+itself through the pg gem. `test/support/conninfo_live_cases.rb` prints
+the same lines through the pg gem as `live_conninfo_test` prints here.
 
 The structured-error cases in `test/support/error_cases.rb` also run through
 the pg gem: require that file and call `run_live_errors(connection, true)`
@@ -226,8 +274,8 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
   **portals/cursors**, **binary format results**, **connection
   pooling**.
 - Multi-statement `exec` strings: last result wins.
-- `PG.connect` is positional; the gem's kwargs/URL forms come with the
-  seam work.
+- Connection settings: no TLS, multi-host lists, service or password
+  files; `connect_timeout` and keepalives are accepted but not applied.
 - **Encodings other than UTF-8**: startup sets `client_encoding` to
   UTF8, SQL goes out as its bytes, and text comes back tagged UTF-8.
   `SET client_encoding` to anything else isn't supported, and an early

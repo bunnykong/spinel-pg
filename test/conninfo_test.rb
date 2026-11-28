@@ -71,18 +71,47 @@ q = CiPrinter.new
 secret.pretty_print(q)
 ci_check("pretty_print_redacts", q.s == shown)
 
+# Every parser error, each reached with a marker password (MARKA, MARKB
+# its parts), and the fixed text that shows which path raised. No part
+# of the marker may appear in the message.
 leaks = [
-  "postgresql://u:PLACEHOLDER-PW@[::1", "postgresql://u:PLACEHOLDER-PW%zz@h", "postgresql://u:PLACEHOLDER-PW%00@h",
-  "postgresql://u:PLACEHOLDER-PW@h/d?bogus=1", "postgresql://u:PLACEHOLDER-PW@h/d?sslmode",
-  "postgresql://h/d?password=PLACEHOLDER-PW%zz", "password='PLACEHOLDER-PW", "password=PLACEHOLDER PW",
-  "password=PLACEHOLDER PW=x", "postgresql://u:PLACEHOLDER PW@h",
+  "password=MARKA MARKB", "missing \"=\" after offset",
+  "password=MARKA MARKB=1", "invalid connection option at offset",
+  "password='MARKA", "unterminated quoted string",
+  "password=MARKA\0MARKB", "a NUL byte in password",
+  "postgresql://u:MARKA@[::1", "no \"]\" after the IPv6 host",
+  "postgresql://u:MARKA@[]/d", "empty IPv6 host",
+  "postgresql://u:MARKA@[::1]x/d", "unexpected character after the IPv6 host",
+  "postgresql://MARKA%zz@h", "bad percent-encoding in the user",
+  "postgresql://u:MARKA%zz@h", "bad percent-encoding in the password",
+  "postgresql://u:MARKA%00@h", "%00 in the password",
+  "postgresql://u:MARKA MARKB@h", "a space in the password",
+  "postgresql://MARKA%zz/d", "bad percent-encoding in the host",
+  "postgresql://h:MARKA%zz/d", "bad percent-encoding in the port",
+  "postgresql://h/MARKA%zz", "bad percent-encoding in the dbname",
+  "postgresql://h/d?MARKA%zz=1", "bad percent-encoding in the query parameter name",
+  "postgresql://h/d?MARKA MARKB=1", "a space in the query parameter name",
+  "postgresql://h/d?password=MARKA%zz", "bad percent-encoding in the password",
+  "postgresql://h/d?password=MARKA%00", "%00 in the password",
+  "postgresql://h/d?password=MARKA MARKB", "a space in the password",
+  "postgresql://h/d?password=MARKA=MARKB", "extra \"=\" in the query parameter at offset",
+  "postgresql://h/d?password=MARKA&MARKB", "missing \"=\" in the query parameter at offset",
+  "postgresql://h/d?password=MARKA&MARKB=1", "invalid URI query parameter at offset",
+  "postgresql://h/d?password=MARKA&MARKB=1%zz", "invalid URI query parameter at offset",
+  "postgresql://h/d?password=MARKA&MARKB=a b", "invalid URI query parameter at offset",
+  "postgresql://h/d?password=MARKA&MARKB=a%00b", "invalid URI query parameter at offset",
+  "postgresql://u:MARKA?MARKB=1", "invalid URI query parameter at offset",
+  "postgresql://h/d?password=MARKA&ssl=MARKB", "invalid URI query parameter at offset",
 ]
-leaks.each_with_index do |s, n|
+i = 0
+while i < leaks.length
   msg = ""
   begin
-    PG.parse_conninfo(s)
+    PG.parse_conninfo(leaks[i])
   rescue PG::ConnectionBad => e
     msg = e.message
   end
-  ci_check("no_leak_" + n.to_s, msg.start_with?("pg: ") && !msg.include?("PLACEHOLDER") && !msg.include?("PW"))
+  ci_check("no_leak_" + (i / 2).to_s, msg.start_with?("pg: ") && msg.include?(leaks[i + 1]) && !msg.include?("MARK"))
+  i += 2
 end
+ci_check("raw_nul_rejected", ci_parse("host=a\0b") == "error" && ci_parse("host=ab") == "host=[ab]")

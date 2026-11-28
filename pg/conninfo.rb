@@ -71,7 +71,8 @@ class PgConnInfo
     end
     i = slot(key)
     raise_bad("invalid connection option \"" + key + "\"") if i < 0
-    raise_bad("a NUL byte in " + key) if value.include?("\0")
+    # A byte scan: String#include? stopped at NUL before matz/spinel#1778.
+    value.each_byte { |b| raise_bad("a NUL byte in " + key) if b == 0 }
     @vals[i] = value
     @given[i] = 1
     self
@@ -233,19 +234,23 @@ class PgConnInfo
       eq = -1
       while p < n && s.getbyte(p) != 38
         if s.getbyte(p) == 61
-          raise_bad("invalid URI: extra \"=\" in a query parameter") if eq >= 0
+          raise_bad("invalid URI: extra \"=\" in the query parameter at offset " + k.to_s) if eq >= 0
           eq = p
         end
         p += 1
       end
-      raise_bad("invalid URI: missing \"=\" in a query parameter") if eq < 0
+      raise_bad("invalid URI: missing \"=\" in the query parameter at offset " + k.to_s) if eq < 0
       key = decode(s.byteslice(k, eq - k), "query parameter name")
+      # Offsets, not text, until the key is a known keyword: a password's
+      # raw "&" and "=" would make its tail read as a key.
+      bad = "invalid URI query parameter at offset " + k.to_s
+      raise_bad(bad) if slot(key) < 0 && key != "requiressl" && key != "ssl"
       val = decode(s.byteslice(eq + 1, p - eq - 1), key)
-      if key == "ssl" && val == "true"
+      if key == "ssl"
+        raise_bad(bad) if val != "true"
         key = "sslmode"
         val = "require"
       end
-      raise_bad("invalid URI query parameter \"" + key + "\"") if slot(key) < 0 && key != "requiressl"
       set(key, val)
       p += 1
     end

@@ -58,12 +58,13 @@ info.inspect       # => #<PgConnInfo user="app" password=[redacted] ...>
 - In `key=value` strings, values may be single-quoted, and a backslash
   escapes the next character.
 - An unknown keyword raises `PG::ConnectionBad`, as libpq refuses it.
-  Messages name the keyword or the part of the URI, never a value, and
-  give an offset in `key=value` strings: there, an unquoted password's
-  tail would read as a keyword. `inspect` and `pretty_print` redact the
+  Messages name a known keyword or the part of the URI, never a value.
+  An unknown keyword or a malformed pair is given by its offset, in
+  `key=value` strings and URI query parameters alike: a password's
+  unquoted space, or raw `&` and `=`, makes its tail read as a keyword. `inspect` and `pretty_print` redact the
   password, `sslpassword`, the SCRAM keys and `oauth_client_secret`.
 
-`test/support/conninfo_cases.rb` holds 97 inputs with libpq's answers;
+`test/support/conninfo_cases.rb` holds 100 inputs with libpq's answers;
 `test/conninfo_test.rb` checks this parser against them on both runtimes.
 
 `ftype(column)` reports the PostgreSQL type OID from the result's

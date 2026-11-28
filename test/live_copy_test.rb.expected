@@ -1,5 +1,6 @@
 exec_copy_out true
 exec_copy_in true
+copy_out_cte_commits true
 params_copy_out true
 params_copy_in true
 prepared_copy_out true

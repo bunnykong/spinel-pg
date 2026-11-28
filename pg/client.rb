@@ -141,7 +141,7 @@ class PgResult
 end
 
 class PgClientCore
-  def initialize(transport, user, database, password, scram_nonce, host = "", port = 0)
+  def initialize(transport, user, database, password, scram_nonce, host = "", port = 0, copy_seed = "")
     @t = transport
     @user = user
     @database = database
@@ -153,6 +153,12 @@ class PgClientCore
     @ready = false
     @status = PG::PQTRANS_UNKNOWN
     @lost = false
+    seed_src = copy_seed.to_s
+    if seed_src == ""
+      seed_src = scram_nonce.to_s
+    end
+    @copy_seed = PgSha256.digest(seed_src + ":copyfail-seed")
+    @copy_seq = 0
   end
 
   def inspect
@@ -248,6 +254,7 @@ class PgClientCore
   def lost!
     @password = ""
     @nonce = ""
+    @copy_seed = ""
     @parser.clear!
     if !@lost
       @lost = true
@@ -280,17 +287,29 @@ class PgClientCore
     sev == "FATAL" || sev == "PANIC"
   end
 
+  # Per-operation CopyFail marker derived from a connection-local hashed seed
+  # (kept separate from the SCRAM nonce cleared after startup) and a monotonic
+  # counter so a trigger cannot spoof our CopyFail reply even when a peer omits
+  # the optional routine field ('R').
+  def next_copy_fail_marker
+    @copy_seq = @copy_seq + 1
+    raw = PgSha256.digest(@copy_seed + ":copyfail:" + @copy_seq.to_s)
+    "copyfail:" + PgBase64.encode(raw.byteslice(0, 9))
+  end
+
   # True when an ErrorResponse is PostgreSQL's reply to our own CopyFail:
-  # SQLSTATE 57014 carrying our payload, and when the server supplies the
-  # source routine ('R'), emitted by CopyGetData (distinguishing it from a
-  # trigger raising 57014 with the same message).
-  def copy_fail_error?(body)
+  # SQLSTATE 57014 carrying our per-operation marker, and when the server
+  # supplies the source routine ('R'), emitted by CopyGetData.
+  def copy_fail_error?(body, marker)
+    if marker == ""
+      return false
+    end
     code = PgDecode.error_field(body, "C")
     if code != "57014"
       return false
     end
     msg = PgDecode.error_field(body, "M")
-    if !msg.include?("COPY FROM STDIN is not supported")
+    if !msg.include?(marker)
       return false
     end
     routine = PgDecode.error_field(body, "R")
@@ -437,8 +456,10 @@ class PgClientCore
   # - CopyOutResponse ('H'): discard CopyData ('d') through CopyDone ('c').
   # - CopyBothResponse ('W'): send CopyDone ('c') — walsender treats
   #   CopyFail as FATAL 08P01 — and discard CopyData through CopyDone.
-  # Any real server error (other than PostgreSQL's 57014 CopyGetData reply
-  # to our own CopyFail) is raised with its SQLSTATE class rather than masked.
+  # Any real server error (other than PostgreSQL's 57014 reply carrying our
+  # per-operation CopyFail marker) is raised with its SQLSTATE class rather
+  # than masked; if recovery Close errors and is the only real server error,
+  # that error is raised after draining its ReadyForQuery.
   def read_result(extended = false)
     fields = [""]
     fields.delete_at(0)
@@ -450,8 +471,9 @@ class PgClientCore
     nulls.delete_at(0)
     tag = ""
     err_body = ""
+    close_err_body = ""
     copy_err = ""
-    sent_copy_fail = false
+    copy_fail_marker = ""
     # Extended COPY-IN recovery Close tracking:
     # 0 = inactive, 1 = waiting for first Z after G, 2 = waiting for Close reply ('3' or 'E').
     close_state = 0
@@ -501,12 +523,13 @@ class PgClientCore
         if copy_err == ""
           copy_err = "pg: COPY FROM STDIN is not supported"
         end
-        reply = PgWire.copy_fail("COPY FROM STDIN is not supported")
+        marker = next_copy_fail_marker
+        reply = PgWire.copy_fail("COPY FROM STDIN is not supported [" + marker + "]")
         if extended
           reply = reply + PgWire.sync + PgWire.close("P", "") + PgWire.sync
         end
         write(reply)
-        sent_copy_fail = true
+        copy_fail_marker = marker
         if extended
           close_state = 1
         end
@@ -516,7 +539,7 @@ class PgClientCore
         end
       elsif m.kind == "H"
         if copy_err == ""
-          copy_err = "pg: COPY TO STDOUT is not supported"
+          copy_err = "pg: COPY TO STDOUT is not supported: the statement ran on the server and its output was discarded"
         end
       elsif m.kind == "W"
         if copy_err == ""
@@ -531,8 +554,9 @@ class PgClientCore
           raise_error(m.body)
         end
         if close_state == 2
-          # ErrorResponse answering our recovery Close; keep the CopyFail/query
-          # error in err_body separate and finish at the following ReadyForQuery.
+          # ErrorResponse answering our recovery Close; retain it separately
+          # from the CopyFail/query error and finish at ReadyForQuery.
+          close_err_body = m.body
           close_state = 0
         else
           err_body = m.body
@@ -544,13 +568,12 @@ class PgClientCore
           close_state = 2
         elsif close_state == 0
           if failed
-            is_copy_fail = false
-            if sent_copy_fail
-              is_copy_fail = copy_fail_error?(err_body)
-            end
-            if !is_copy_fail
+            if !copy_fail_error?(err_body, copy_fail_marker)
               raise_error(err_body)
             end
+          end
+          if close_err_body != ""
+            raise_error(close_err_body)
           end
           if copy_err != ""
             raise_feature_not_supported(copy_err)

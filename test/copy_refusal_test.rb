@@ -42,6 +42,14 @@ class CopyTransport
     @written
   end
 
+  def writes
+    @writes
+  end
+
+  def reads
+    @index
+  end
+
   def closes
     @closes
   end
@@ -68,6 +76,40 @@ end
 def copy_err_msg_r(sev, state, message, routine)
   nul = PgWire.zero
   copy_msg("E", "S" + sev + nul + "V" + sev + nul + "C" + state + nul + "M" + message + nul + "R" + routine + nul + nul)
+end
+
+def copy_fail_marker_for(seed_src, seq)
+  seed = PgSha256.digest(seed_src + ":copyfail-seed")
+  raw = PgSha256.digest(seed + ":copyfail:" + seq.to_s)
+  "copyfail:" + PgBase64.encode(raw.byteslice(0, 9))
+end
+
+def copy_fail_marker(seq)
+  copy_fail_marker_for("nonce", seq)
+end
+
+def copy_fail_wire(seq)
+  PgWire.copy_fail("COPY FROM STDIN is not supported [" + copy_fail_marker(seq) + "]")
+end
+
+def copy_fail_ext_reply(seq)
+  copy_fail_wire(seq) + PgWire.sync + PgWire.close("P", "") + PgWire.sync
+end
+
+def copy_fail_err(seq)
+  copy_err_msg_r("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported [" + copy_fail_marker(seq) + "]", "CopyGetData")
+end
+
+def copy_fail_err_no_r(seq)
+  copy_err_msg("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported [" + copy_fail_marker(seq) + "]")
+end
+
+def copy_fail_localized(seq)
+  copy_err_msg_r("ERROR", "57014", "échec de COPY from stdin : COPY FROM STDIN is not supported [" + copy_fail_marker(seq) + "]", "CopyGetData")
+end
+
+def copy_fail_localized_no_r(seq)
+  copy_err_msg("ERROR", "57014", "échec de COPY from stdin : COPY FROM STDIN is not supported [" + copy_fail_marker(seq) + "]")
 end
 
 def copy_select_val(val, status)
@@ -160,21 +202,18 @@ def copy_expect_server_error(expected_class, expected_state)
 end
 
 NUL = PgWire.zero
+COPY_OUT_MSG = "pg: COPY TO STDOUT is not supported: the statement ran on the server and its output was discarded"
 COPY_IN = copy_msg("G", [0, 0, 1, 0, 0].pack("C*"))
 COPY_OUT = copy_msg("H", [0, 0, 1, 0, 0].pack("C*"))
 COPY_BOTH = copy_msg("W", [0, 0, 0].pack("C*"))
 COPY_DONE = copy_msg("c", "")
 CLOSE_COMPLETE = copy_msg("3", "")
-COPY_FAIL_WIRE = PgWire.copy_fail("COPY FROM STDIN is not supported")
-EXT_COPY_IN_REPLY = COPY_FAIL_WIRE + PgWire.sync + PgWire.close("P", "") + PgWire.sync
-COPY_FAIL_ERR = copy_err_msg_r("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported", "CopyGetData")
-COPY_FAIL_NO_R = copy_err_msg("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported")
 SPOOF_TRIG_ERR = copy_err_msg_r("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported", "exec_stmt_raise")
+SPOOF_TRIG_NO_R = copy_err_msg("ERROR", "57014", "COPY from stdin failed: COPY FROM STDIN is not supported")
 TRIG_ERR = copy_err_msg_r("ERROR", "P0001", "boom from before statement trigger", "exec_stmt_raise")
 FREEZE_ERR = copy_err_msg_r("ERROR", "55000", "cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction", "CopyFrom")
 TIMEOUT_ERR = copy_err_msg_r("ERROR", "57014", "canceling statement due to statement timeout", "ProcessInterrupts")
 CANCEL_ERR = copy_err_msg_r("ERROR", "57014", "canceling statement due to user request", "ProcessInterrupts")
-LOCALIZED_FAIL_ERR = copy_err_msg_r("ERROR", "57014", "échec de COPY from stdin : COPY FROM STDIN is not supported", "CopyGetData")
 CLOSE_ERR = copy_err_msg_r("ERROR", "53100", "could not release portal resources", "PortalDrop")
 EXT_HEAD = copy_msg("1", "") + copy_msg("2", "") + copy_msg("n", "")
 PREP_HEAD = copy_msg("2", "") + copy_msg("n", "")
@@ -194,16 +233,55 @@ copy_check("read_result_default_arg", r.ntuples == 1 && r.getvalue(0, 0) == "1" 
 
 # --- CopyInResponse (G): exec sends CopyFail; extended adds Sync + Close("P","") + Sync ---
 
-reply_in = copy_chunked(COPY_IN + COPY_FAIL_ERR + copy_ready("I"), 3)
+reply_in = copy_chunked(COPY_IN + copy_fail_err(1) + copy_ready("I"), 3)
 reply_in.push(THREE_IDLE)
 t = copy_transport(reply_in)
 c = copy_client(t)
 from = t.written.bytesize
 ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec("COPY t FROM STDIN") }
-want = (PgWire.query("COPY t FROM STDIN") + COPY_FAIL_WIRE).b
+want = (PgWire.query("COPY t FROM STDIN") + copy_fail_wire(1)).b
 copy_check("copy_in_exec_wire", ok && copy_sent_since(t, from) == want)
 copy_check("copy_in_exec_recover", c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                    copy_three_selects(c, PG::PQTRANS_IDLE))
+
+# Consecutive COPY FROM STDIN refusals on one connection emit distinct markers,
+# and a stale marker from refusal #1 cannot mask a 57014 error on refusal #2.
+t = copy_transport([COPY_IN + copy_fail_err_no_r(1) + copy_ready("I"),
+                    COPY_IN + copy_fail_err_no_r(2) + copy_ready("I"),
+                    COPY_IN + copy_fail_err_no_r(1) + copy_ready("I"),
+                    THREE_IDLE])
+c = copy_client(t)
+from1 = t.written.bytesize
+ok1 = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec("COPY t FROM STDIN") }
+sent1 = copy_sent_since(t, from1)
+from2 = t.written.bytesize
+ok2 = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec("COPY t FROM STDIN") }
+sent2 = copy_sent_since(t, from2)
+stale_preserved = copy_expect_server_error("PG::QueryCanceled", "57014") { c.exec("COPY t FROM STDIN") }
+copy_check("copy_in_distinct_markers", ok1 && ok2 && sent1 != sent2 && stale_preserved &&
+                                       copy_three_selects(c, PG::PQTRANS_IDLE))
+
+# Distinct connections still emit distinct markers after connect! clears @nonce,
+# and an explicit copy_seed overrides the SCRAM nonce without leaking into inspect/Marshal.
+ta = copy_transport([COPY_IN + copy_err_msg("ERROR", "57014", "COPY from stdin failed: [" + copy_fail_marker_for("seed-a", 1) + "]") + copy_ready("I")])
+ca = PgClientCore.new(ta, "u", "d", "pw-secret-a", "nonce-secret-a", "127.0.0.1", 5432, "seed-a")
+ca.connect!
+from_a = ta.written.bytesize
+oka = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { ca.exec("COPY t FROM STDIN") }
+sent_a = copy_sent_since(ta, from_a)
+
+tb = copy_transport([COPY_IN + copy_err_msg("ERROR", "57014", "COPY from stdin failed: [" + copy_fail_marker_for("seed-b", 1) + "]") + copy_ready("I")])
+cb = PgClientCore.new(tb, "u", "d", "pw-secret-b", "nonce-secret-a", "127.0.0.1", 5432, "seed-b")
+cb.connect!
+from_b = tb.written.bytesize
+okb = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { cb.exec("COPY t FROM STDIN") }
+sent_b = copy_sent_since(tb, from_b)
+
+ca_dump = Marshal.dump(ca)
+copy_check("copy_in_distinct_seeds_post_connect",
+           oka && okb && sent_a != sent_b &&
+           !ca.inspect.include?("seed-a") && !ca.inspect.include?("nonce-secret-a") &&
+           !ca_dump.include?("seed-a") && !ca_dump.include?("nonce-secret-a") && !ca_dump.include?("pw-secret-a"))
 
 # Simple exec early trigger failure raises the real server error (P0001) and stays aligned.
 t = copy_transport([COPY_IN + TRIG_ERR + copy_ready("I"), THREE_IDLE])
@@ -214,26 +292,26 @@ copy_check("copy_in_exec_trigger", ok && c.ready? && c.transaction_status == PG:
 
 # Extended ordinary path (one Z before CloseComplete sentinel, then final Z).
 t = copy_transport([EXT_HEAD + COPY_IN,
-                    COPY_FAIL_ERR + copy_ready("I") + CLOSE_COMPLETE + copy_ready("I"),
+                    copy_fail_err(1) + copy_ready("I") + CLOSE_COMPLETE + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
 from = t.written.bytesize
 ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_params("COPY t FROM STDIN", []) }
 want = (PgWire.parse("", "COPY t FROM STDIN") + PgWire.bind("", "", []) +
         PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync +
-        EXT_COPY_IN_REPLY).b
+        copy_fail_ext_reply(1)).b
 copy_check("copy_in_params_wire", ok && copy_sent_since(t, from) == want)
 copy_check("copy_in_params_recover", c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                      copy_three_selects(c, PG::PQTRANS_IDLE))
 
 t = copy_transport([PREP_HEAD + COPY_IN,
-                    COPY_FAIL_ERR + copy_ready("I") + CLOSE_COMPLETE + copy_ready("I"),
+                    copy_fail_err(1) + copy_ready("I") + CLOSE_COMPLETE + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
 from = t.written.bytesize
 ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_prepared("p_in", []) }
 want = (PgWire.bind("", "p_in", []) + PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync +
-        EXT_COPY_IN_REPLY).b
+        copy_fail_ext_reply(1)).b
 copy_check("copy_in_prepared_wire", ok && copy_sent_since(t, from) == want)
 copy_check("copy_in_prepared_recover", c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                        copy_three_selects(c, PG::PQTRANS_IDLE))
@@ -276,8 +354,8 @@ ok = copy_expect_server_error("PG::QueryCanceled", "57014") { c.exec_params("COP
 copy_check("copy_in_trigger_timeout_57014", ok && c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                             copy_three_selects(c, PG::PQTRANS_IDLE))
 
-# Trigger spoofing 57014 + exact CopyFail text has routine exec_stmt_raise (not
-# CopyGetData), so it preserves PG::QueryCanceled while staying aligned.
+# Trigger spoofing 57014 + CopyFail text preserves PG::QueryCanceled both when
+# R is present (exec_stmt_raise) and when R is omitted (missing per-op marker).
 t = copy_transport([EXT_HEAD + COPY_IN + SPOOF_TRIG_ERR + copy_ready("I") + copy_ready("I") +
                     CLOSE_COMPLETE + copy_ready("I"),
                     THREE_IDLE])
@@ -292,8 +370,33 @@ end
 copy_check("copy_in_spoofed_57014", ok && c.transaction_status == PG::PQTRANS_IDLE &&
                                     copy_three_selects(c, PG::PQTRANS_IDLE))
 
-# Localized CopyFail from CopyGetData still raises PG::FeatureNotSupported.
-t = copy_transport([EXT_HEAD + COPY_IN + LOCALIZED_FAIL_ERR + copy_ready("I") +
+t = copy_transport([EXT_HEAD + COPY_IN + SPOOF_TRIG_NO_R + copy_ready("I") + copy_ready("I") +
+                    CLOSE_COMPLETE + copy_ready("I"),
+                    THREE_IDLE])
+c = copy_client(t)
+ok = false
+begin
+  c.exec_params("COPY t_spoof FROM STDIN", [])
+rescue PG::QueryCanceled => e
+  ok = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57014" &&
+       e.result.error_field(PG::PG_DIAG_SOURCE_FUNCTION).nil?
+end
+copy_check("copy_in_spoofed_57014_no_r", ok && c.transaction_status == PG::PQTRANS_IDLE &&
+                                         copy_three_selects(c, PG::PQTRANS_IDLE))
+
+# Genuine CopyFail reply with R omitted (e.g., proxy) carrying our per-op marker
+# raises PG::FeatureNotSupported with unchanged public message.
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_err_no_r(1) + copy_ready("I") +
+                    CLOSE_COMPLETE + copy_ready("I"),
+                    THREE_IDLE])
+c = copy_client(t)
+ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_params("COPY t FROM STDIN", []) }
+copy_check("copy_in_genuine_no_r", ok && c.transaction_status == PG::PQTRANS_IDLE &&
+                                   copy_three_selects(c, PG::PQTRANS_IDLE))
+
+# Localized CopyFail carrying our per-op marker raises PG::FeatureNotSupported
+# both with R=CopyGetData and with R omitted.
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_localized(1) + copy_ready("I") +
                     CLOSE_COMPLETE + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
@@ -301,23 +404,22 @@ ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_pa
 copy_check("copy_in_localized_msg", ok && c.transaction_status == PG::PQTRANS_IDLE &&
                                     copy_three_selects(c, PG::PQTRANS_IDLE))
 
-# When a peer omits the optional routine field ('R'), 57014 + our CopyFail text
-# still resolves as our CopyFail reply (PG::FeatureNotSupported).
-t = copy_transport([EXT_HEAD + COPY_IN + COPY_FAIL_NO_R + copy_ready("I") +
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_localized_no_r(1) + copy_ready("I") +
                     CLOSE_COMPLETE + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
 ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_params("COPY t FROM STDIN", []) }
-copy_check("copy_in_no_routine_fallback", ok && c.transaction_status == PG::PQTRANS_IDLE &&
-                                          copy_three_selects(c, PG::PQTRANS_IDLE))
+copy_check("copy_in_localized_no_r", ok && c.transaction_status == PG::PQTRANS_IDLE &&
+                                     copy_three_selects(c, PG::PQTRANS_IDLE))
 
 # Recovery Close returning ErrorResponse instead of CloseComplete completes the
-# sync boundary without hanging and keeps the CopyFail / trigger error separate.
-t = copy_transport([EXT_HEAD + COPY_IN + COPY_FAIL_ERR + copy_ready("I") +
+# sync boundary without hanging: when Close error is the only real server error,
+# raise it with diagnostics; when the query already had a real error, keep it primary.
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_err(1) + copy_ready("I") +
                     CLOSE_ERR + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
-ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_params("COPY t FROM STDIN", []) }
+ok = copy_expect_server_error("PG::InsufficientResources", "53100") { c.exec_params("COPY t FROM STDIN", []) }
 copy_check("copy_in_close_errors_ordinary", ok && c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                             copy_three_selects(c, PG::PQTRANS_IDLE))
 
@@ -330,12 +432,12 @@ copy_check("copy_in_close_errors_trigger", ok && c.ready? && c.transaction_statu
                                            copy_three_selects(c, PG::PQTRANS_IDLE))
 
 t = copy_transport([copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
-                    EXT_HEAD + COPY_IN + COPY_FAIL_ERR + copy_ready("E") + CLOSE_ERR + copy_ready("E"),
+                    EXT_HEAD + COPY_IN + copy_fail_err(1) + copy_ready("E") + CLOSE_ERR + copy_ready("E"),
                     copy_msg("C", "ROLLBACK" + NUL) + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
 c.exec("BEGIN")
-ok = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { c.exec_params("COPY t FROM STDIN", []) }
+ok = copy_expect_server_error("PG::InsufficientResources", "53100") { c.exec_params("COPY t FROM STDIN", []) }
 st_after = c.transaction_status
 c.exec("ROLLBACK")
 copy_check("copy_in_close_errors_tx", ok && st_after == PG::PQTRANS_INERROR &&
@@ -344,10 +446,10 @@ copy_check("copy_in_close_errors_tx", ok && st_after == PG::PQTRANS_INERROR &&
 
 # CopyIn inside a transaction aborts the transaction block (Z='E'); ROLLBACK recovers.
 t = copy_transport([copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
-                    COPY_IN + COPY_FAIL_ERR + copy_ready("E"),
+                    COPY_IN + copy_fail_err(1) + copy_ready("E"),
                     copy_msg("C", "ROLLBACK" + NUL) + copy_ready("I"),
                     copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
-                    EXT_HEAD + COPY_IN + COPY_FAIL_ERR + copy_ready("E") + CLOSE_COMPLETE + copy_ready("E"),
+                    EXT_HEAD + COPY_IN + copy_fail_err(2) + copy_ready("E") + CLOSE_COMPLETE + copy_ready("E"),
                     copy_msg("C", "ROLLBACK" + NUL) + copy_ready("I"),
                     copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
                     PREP_HEAD + COPY_IN + TRIG_ERR + copy_ready("E") + copy_ready("E") + CLOSE_COMPLETE + copy_ready("E"),
@@ -380,7 +482,7 @@ reply_out.push(THREE_IDLE)
 t = copy_transport(reply_out)
 c = copy_client(t)
 from = t.written.bytesize
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec("COPY t TO STDOUT") }
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec("COPY t TO STDOUT") }
 copy_check("copy_out_exec_wire", ok && copy_sent_since(t, from) == PgWire.query("COPY t TO STDOUT").b)
 copy_check("copy_out_exec_recover", c.ready? && c.transaction_status == PG::PQTRANS_IDLE &&
                                     copy_three_selects(c, PG::PQTRANS_IDLE))
@@ -391,7 +493,7 @@ t = copy_transport([EXT_HEAD + COPY_OUT + copy_msg("d", "row\n") + COPY_DONE +
                     THREE_IDLE])
 c = copy_client(t)
 from = t.written.bytesize
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec_params("COPY t TO STDOUT", []) }
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec_params("COPY t TO STDOUT", []) }
 want = (PgWire.parse("", "COPY t TO STDOUT") + PgWire.bind("", "", []) +
         PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync).b
 copy_check("copy_out_params_wire", ok && copy_sent_since(t, from) == want &&
@@ -401,7 +503,7 @@ t = copy_transport([PREP_HEAD + COPY_OUT + COPY_DONE + copy_msg("C", "COPY 0" + 
                     THREE_IDLE])
 c = copy_client(t)
 from = t.written.bytesize
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec_prepared("p_out", []) }
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec_prepared("p_out", []) }
 want = (PgWire.bind("", "p_out", []) + PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync).b
 copy_check("copy_out_prepared_zero", ok && copy_sent_since(t, from) == want &&
                                      copy_three_selects(c, PG::PQTRANS_IDLE))
@@ -413,18 +515,20 @@ t = copy_transport([copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
                     copy_msg("C", "COMMIT" + NUL) + copy_ready("I")])
 c = copy_client(t)
 c.exec("BEGIN")
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec("COPY t TO STDOUT") }
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec("COPY t TO STDOUT") }
 copy_check("copy_out_tx_active", ok && c.ready? && c.transaction_status == PG::PQTRANS_INTRANS &&
                                  c.exec("SELECT 1").getvalue(0, 0) == "1")
 c.exec("COMMIT")
 copy_check("copy_out_tx_commit", c.transaction_status == PG::PQTRANS_IDLE)
 
-# Server errors mid-CopyOut or after CopyOut raise the real server error (not masked).
-t = copy_transport([COPY_OUT + copy_msg("d", "1\n") +
+# Server errors mid-CopyOut inside an active transaction or after CopyOut raise the real server error.
+t = copy_transport([copy_msg("C", "BEGIN" + NUL) + copy_ready("T"),
+                    COPY_OUT + copy_msg("d", "1\n") +
                     copy_err_msg("ERROR", "22012", "division by zero") + copy_ready("E"),
                     copy_msg("C", "ROLLBACK" + NUL) + copy_ready("I"),
                     THREE_IDLE])
 c = copy_client(t)
+c.exec("BEGIN")
 ok = copy_expect_server_error("PG::DivisionByZero", "22012") { c.exec("COPY (SELECT 1/x) TO STDOUT") }
 copy_check("copy_out_mid_error", ok && c.ready? && c.transaction_status == PG::PQTRANS_INERROR)
 c.exec("ROLLBACK")
@@ -511,18 +615,18 @@ batch1 = copy_msg("T", PgWire.be16(1) + "v" + NUL + PgWire.be32(0) + PgWire.be16
          copy_select_one("I")
 t = copy_transport([batch1, copy_select_one("I")])
 c = copy_client(t)
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec("SELECT 1; COPY t TO STDOUT; SELECT 1") }
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec("SELECT 1; COPY t TO STDOUT; SELECT 1") }
 copy_check("copy_batch_out", ok && c.transaction_status == PG::PQTRANS_IDLE &&
                              c.exec("SELECT 1").getvalue(0, 0) == "1")
 
 # COPY TO STDOUT; COPY FROM STDIN (no other server error): sends CopyFail and raises FeatureNotSupported.
 batch2 = COPY_OUT + copy_msg("d", "x\n") + COPY_DONE + copy_msg("C", "COPY 1" + NUL) +
-         COPY_IN + COPY_FAIL_ERR + copy_ready("I")
+         COPY_IN + copy_fail_err(1) + copy_ready("I")
 t = copy_transport([batch2, copy_select_one("I")])
 c = copy_client(t)
 from = t.written.bytesize
-ok = copy_expect_unsupported("pg: COPY TO STDOUT is not supported") { c.exec("COPY t TO STDOUT; COPY t FROM STDIN") }
-want = (PgWire.query("COPY t TO STDOUT; COPY t FROM STDIN") + COPY_FAIL_WIRE).b
+ok = copy_expect_unsupported(COPY_OUT_MSG) { c.exec("COPY t TO STDOUT; COPY t FROM STDIN") }
+want = (PgWire.query("COPY t TO STDOUT; COPY t FROM STDIN") + copy_fail_wire(1)).b
 copy_check("copy_batch_out_then_in", ok && copy_sent_since(t, from) == want &&
                                      c.transaction_status == PG::PQTRANS_IDLE &&
                                      c.exec("SELECT 1").getvalue(0, 0) == "1")
@@ -564,7 +668,7 @@ end
 copy_check("copy_in_fatal", fatal_in_ok)
 
 # FATAL while awaiting the extended-query CloseComplete sentinel still closes at once.
-t = copy_transport([EXT_HEAD + COPY_IN + COPY_FAIL_ERR + copy_ready("I") +
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_err(1) + copy_ready("I") +
                     copy_err_msg("FATAL", "57P01", "terminating connection")])
 c = copy_client(t)
 fatal_sentinel_ok = false
@@ -599,7 +703,7 @@ end
 copy_check("copy_in_eof", eof_in_ok)
 
 # EOF after CloseComplete sentinel but before its ReadyForQuery still closes at once.
-t = copy_transport([EXT_HEAD + COPY_IN + COPY_FAIL_ERR + copy_ready("I") + CLOSE_COMPLETE])
+t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_err(1) + copy_ready("I") + CLOSE_COMPLETE])
 c = copy_client(t)
 eof_sentinel_ok = false
 begin
@@ -610,7 +714,9 @@ rescue PG::ConnectionBad => e
 end
 copy_check("copy_in_sentinel_eof", eof_sentinel_ok)
 
-t = copy_transport([COPY_IN])
+# Failed refusal writes are distinguishable from EOF: valid completion chunks follow
+# COPY_IN / COPY_BOTH, and we assert write 3 was attempted and chunk 3 was never read.
+t = copy_transport([COPY_IN, copy_fail_err(1) + copy_ready("I")])
 c = copy_client(t)
 t.fail_write_on(3)  # write 1 = startup, write 2 = Query, write 3 = CopyFail
 wf_in = false
@@ -618,11 +724,12 @@ begin
   c.exec("COPY t FROM STDIN")
 rescue PG::ConnectionBad => e
   wf_in = e.message == "pg: connection lost" &&
+          t.writes == 3 && t.reads == 2 &&
           !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
 end
 copy_check("copy_in_write_fails", wf_in)
 
-t = copy_transport([COPY_BOTH])
+t = copy_transport([COPY_BOTH, COPY_DONE + copy_msg("C", "START_REPLICATION" + NUL) + copy_ready("I")])
 c = copy_client(t)
 t.fail_write_on(3)  # write 1 = startup, write 2 = Query, write 3 = CopyDone
 wf_both = false
@@ -630,6 +737,7 @@ begin
   c.exec("START_REPLICATION 0/0")
 rescue PG::ConnectionBad => e
   wf_both = e.message == "pg: connection lost" &&
+            t.writes == 3 && t.reads == 2 &&
             !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
 end
 copy_check("copy_both_write_fails", wf_both)

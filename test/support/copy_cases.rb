@@ -1,5 +1,7 @@
 # Live PostgreSQL COPY refusal cases, runnable under Spinel and CRuby.
 
+LIVE_COPY_OUT_MSG = "pg: COPY TO STDOUT is not supported: the statement ran on the server and its output was discarded"
+
 def live_copy_check(name, passed)
   raise "failed: " + name unless passed
   puts name + " true"
@@ -54,7 +56,7 @@ def run_live_copy(client)
   client.exec("SET statement_timeout = 5000")
 
   # Simple query: COPY TO STDOUT and COPY FROM STDIN both refuse and stay usable.
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec("COPY copy_items TO STDOUT") }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec("COPY copy_items TO STDOUT") }
   live_copy_check("exec_copy_out", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                    live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
@@ -62,8 +64,19 @@ def run_live_copy(client)
   live_copy_check("exec_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                   live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
+  # COPY (INSERT ... RETURNING ...) TO STDOUT runs on the server before draining;
+  # outside a transaction the insert commits even though the client raises.
+  client.exec("CREATE TEMP TABLE copy_cte (id integer)")
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) do
+    client.exec("COPY (INSERT INTO copy_cte VALUES (99) RETURNING id) TO STDOUT")
+  end
+  live_copy_check("copy_out_cte_commits", ok && client.ready? &&
+                                          client.transaction_status == PG::PQTRANS_IDLE &&
+                                          client.exec("SELECT count(*) FROM copy_cte WHERE id = 99").getvalue(0, 0) == "1" &&
+                                          live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
   # Extended query: exec_params for both directions.
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec_params("COPY copy_items TO STDOUT", []) }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec_params("COPY copy_items TO STDOUT", []) }
   live_copy_check("params_copy_out", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                      live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
@@ -73,7 +86,7 @@ def run_live_copy(client)
 
   # Extended query: prepared statements for both directions.
   client.prepare("live_copy_out", "COPY copy_items TO STDOUT")
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec_prepared("live_copy_out", []) }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec_prepared("live_copy_out", []) }
   live_copy_check("prepared_copy_out", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                        live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
@@ -146,9 +159,8 @@ def run_live_copy(client)
   live_copy_check("trigger_binary_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                    live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and message: PostgreSQL's
-  # routine field ('R' = exec_stmt_raise, not CopyGetData) preserves PG::QueryCanceled
-  # while the Close recovery sentinel keeps follow-up queries aligned.
+  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and message: lacks our
+  # per-operation marker and has routine exec_stmt_raise, so PG::QueryCanceled is preserved.
   client.exec("CREATE TEMP TABLE copy_spoof (v text)")
   client.exec("CREATE FUNCTION pg_temp.copy_spoof_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'COPY from stdin failed: COPY FROM STDIN is not supported' USING ERRCODE = '57014'; END; $$")
   client.exec("CREATE TRIGGER tr_copy_spoof BEFORE INSERT ON copy_spoof FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_spoof_stmt()")
@@ -230,13 +242,13 @@ def run_live_copy(client)
 
   # COPY TO STDOUT inside a transaction drains cleanly and keeps the transaction open.
   client.exec("BEGIN")
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec("COPY copy_items TO STDOUT") }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec("COPY copy_items TO STDOUT") }
   live_copy_check("tx_exec_copy_out", ok && client.transaction_status == PG::PQTRANS_INTRANS &&
                                       live_copy_three_followups(client, PG::PQTRANS_INTRANS))
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec_params("COPY copy_items TO STDOUT", []) }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec_params("COPY copy_items TO STDOUT", []) }
   live_copy_check("tx_params_copy_out", ok && client.transaction_status == PG::PQTRANS_INTRANS &&
                                         live_copy_three_followups(client, PG::PQTRANS_INTRANS))
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec_prepared("live_copy_out", []) }
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) { client.exec_prepared("live_copy_out", []) }
   live_copy_check("tx_prepared_copy_out", ok && client.transaction_status == PG::PQTRANS_INTRANS &&
                                           live_copy_three_followups(client, PG::PQTRANS_INTRANS))
   client.exec("COMMIT")
@@ -284,19 +296,19 @@ def run_live_copy(client)
   client.close_prepared("live_copy_in")
 
   # Large (>64 KiB), binary, zero-row, mid-stream error (simple & extended), and batches.
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) do
     client.exec("COPY (SELECT g, repeat('x', 64) FROM generate_series(1, 2000) AS g) TO STDOUT")
   end
   live_copy_check("large_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&
                                     live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) do
     client.exec("COPY copy_items TO STDOUT WITH (FORMAT binary)")
   end
   live_copy_check("binary_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&
                                      live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) do
     client.exec("COPY (SELECT 1 WHERE false) TO STDOUT")
   end
   live_copy_check("empty_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&
@@ -334,7 +346,7 @@ def run_live_copy(client)
                                              client.transaction_status == PG::PQTRANS_IDLE &&
                                              live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_refused(LIVE_COPY_OUT_MSG) do
     client.exec("SELECT 1; COPY copy_items TO STDOUT; SELECT 2")
   end
   live_copy_check("batch_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&

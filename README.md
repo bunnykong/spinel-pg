@@ -143,12 +143,14 @@ Unsupported client-streaming `COPY` commands (`COPY ... FROM STDIN` and
 server error arrives instead (which raises its SQLSTATE class). Because
 protocol v3 cannot abort `COPY ... TO STDOUT` from the client, it runs on
 the server before the client discards its stream: raising the exception
-does not undo work that already ran, and normal transaction rules decide
-whether it commits (for example `INSERT ...; COPY t TO STDOUT`,
-`COPY t TO STDOUT; INSERT ...`, or `COPY t TO STDOUT; COMMIT`), while an
-open transaction stays `PG::PQTRANS_INTRANS` and can still be rolled back.
-`COPY ... FROM STDIN` is aborted by `CopyFail`, so an open transaction goes
-to `PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
+does not undo work that already ran, callers must not retry on the
+assumption that nothing ran, and normal transaction rules decide whether it
+commits (for example `COPY (INSERT ... RETURNING ...) TO STDOUT`,
+`INSERT ...; COPY t TO STDOUT`, `COPY t TO STDOUT; INSERT ...`, or
+`COPY t TO STDOUT; COMMIT`), while an open transaction stays
+`PG::PQTRANS_INTRANS` and can still be rolled back. `COPY ... FROM STDIN`
+is aborted by `CopyFail`, so an open transaction goes to
+`PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
 
 ## Auth: trust, cleartext, SCRAM-SHA-256
 

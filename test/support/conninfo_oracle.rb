@@ -55,8 +55,8 @@ while i < CONNINFO_RESOLVE.length
   begin
     c = PG::Connection.connect_start(conninfo)
     h = c.conninfo_hash
-    app = h[:application_name].to_s
-    app = h[:fallback_application_name].to_s if app == ""
+    # As libpq's startup packet: application_name when given, even "".
+    app = h[:application_name].nil? ? h[:fallback_application_name].to_s : h[:application_name]
     startup = []
     startup << "options=" + h[:options] if h[:options].to_s != ""
     startup << "application_name=" + app if app != ""
@@ -75,28 +75,57 @@ while i < CONNINFO_RESOLVE.length
   i += 3
 end
 
-# PG.connect's string-plus-keywords forms (test/conninfo_test.rb, keyword cases).
-# An empty string stands for no string: PG.connect(**settings).
-def libpq_args(conninfo, settings)
-  args = conninfo == "" ? [settings] : [conninfo, settings]
-  libpq_parse(PG::Connection.parse_connect_args(*args))
+# Settings libpq refuses: connecting must fail before any socket is used.
+i = 0
+while i < CONNINFO_REFUSED.length
+  input = CONNINFO_REFUSED[i]
+  saved = ENV.to_h
+  env_names.each { |n| ENV.delete(n) }
+  ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
+  CONNINFO_REFUSED[i + 1].split(";").each do |pair|
+    eq = pair.index("=")
+    ENV[pair[0, eq]] = pair[eq + 1..]
+  end
+  got = "accepted"
+  begin
+    c = PG::Connection.connect_start(input.include?("hostaddr") ? input : input + " hostaddr=192.0.2.1")
+    c.finish
+  rescue PG::ConnectionBad
+    got = "refused"
+  ensure
+    ENV.replace(saved)
+  end
+  oracle_check("refused", input + " / " + CONNINFO_REFUSED[i + 1], "refused", got)
+  i += 2
 end
-# PG.connect(hash): the gem takes a positional Hash alone, not with keywords.
-oracle_check("args", "{\"host\" => \"a\", port: 1}", "host=[a] port=[1]",
-  libpq_parse(PG::Connection.parse_connect_args({"host" => "a", port: 1})))
+
+# PG.connect's argument forms (test/conninfo_test.rb, argument cases), as
+# the gem's parse_connect_args reads them. Five positional arguments keep
+# this client's own order, so they are not compared.
+def libpq_args(args, settings)
+  libpq_parse(PG::Connection.parse_connect_args(*args, *(settings.empty? ? [] : [settings])))
+end
 [
-  ["postgresql://h/d?application_name=a", {application_name: "b", port: 5440},
+  [["postgresql://h/d?application_name=a"], {application_name: "b", port: 5440},
    "dbname=[d] host=[h] port=[5440] application_name=[b]"],
-  ["", {host: "db", port: 5432, dbname: "app", user: "u", password: "p w'\\x"},
+  [[], {host: "db", port: 5432, dbname: "app", user: "u", password: "p w'\\x"},
    "user=[u] password=[p w'\\x] dbname=[app] host=[db] port=[5432]"],
-  ["/var/run/postgresql", {}, "host=[/var/run/postgresql]"],
-  ["db.internal", {dbname: "app"}, "dbname=[app] host=[db.internal]"],
-  ["host=a", {host: nil}, "host=[]"],
-  ["host=a", {"host" => "b"}, "host=[b]"],
-  ["", {requiressl: 1}, "sslmode=[require]"],
-  ["", {bogus: 1}, "error"],
-].each do |conninfo, settings, want|
-  oracle_check("args", conninfo + " " + settings.inspect, want, libpq_args(conninfo, settings))
+  [["/var/run/postgresql"], {}, "host=[/var/run/postgresql]"],
+  [["db.internal"], {dbname: "app"}, "dbname=[app] host=[db.internal]"],
+  [["host=a"], {host: nil}, "host=[]"],
+  [["host=a"], {"host" => "b"}, "host=[b]"],
+  [[{"host" => "a", port: 1}], {}, "host=[a] port=[1]"],
+  [[], {requiressl: 1}, "sslmode=[require]"],
+  [[], {bogus: 1}, "error"],
+  [[], {}, ""],
+  [[nil], {}, "host=[]"],
+  [[""], {}, "host=[]"],
+  [["db", 5432], {}, "host=[db] port=[5432]"],
+  [["db", "5432"], {application_name: "a"}, "host=[db] port=[5432] application_name=[a]"],
+  [["db", 5432, "-c x=y"], {}, "host=[db] port=[5432] options=[-c x=y]"],
+  [["db", 5432, nil, "tty", "app", "u", "pw"], {}, "user=[u] password=[pw] dbname=[app] host=[db] port=[5432]"],
+].each do |args, settings, want|
+  oracle_check("args", args.inspect + " " + settings.inspect, want, libpq_args(args, settings))
 end
 
 puts "conninfo oracle: " + ($checked - $failed).to_s + "/" + $checked.to_s + " cases match libpq " + PG.library_version.to_s

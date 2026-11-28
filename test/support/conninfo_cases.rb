@@ -141,4 +141,22 @@ CONNINFO_RESOLVE = [
   "host=[192.0.2.1] port=[6000] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
   "host=/var/run/postgresql hostaddr=192.0.2.1", "PGHOST=/run/pg",
   "host=[/var/run/postgresql] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "application_name='' fallback_application_name=fb hostaddr=192.0.2.1", "PGAPPNAME=envapp",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1 fallback_application_name=fb", "PGAPPNAME=",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+]
+
+# Settings libpq 18 refuses, with the PG* variables set for each: this
+# client refuses them too (check!), never falling back to a default.
+CONNINFO_REFUSED = [
+  "sslmode=''", "", "sslnegotiation=''", "", "sslcertmode=''", "", "gssencmode=''", "",
+  "channel_binding=''", "", "target_session_attrs=''", "", "min_protocol_version=''", "",
+  "max_protocol_version=''", "", "load_balance_hosts=''", "", "service=''", "",
+  "host=db", "PGSSLMODE=", "host=db", "PGCHANNELBINDING=", "host=db", "PGSERVICE=",
+  "host=db sslmode=''", "PGSSLMODE=require", "sslmode=bogus", "", "max_protocol_version=2.0", "",
+  "max_protocol_version=bogus", "", "min_protocol_version=3.00", "", "load_balance_hosts=RANDOM", "",
+  "hostaddr=localhost", "", "hostaddr=/tmp", "", "hostaddr=1.2.3.4.5", "",
+  "port=-1", "", "port=0", "", "port=70000", "", "port=abc", "", "port=' '", "", "port='1 2'", "",
+  "port=0x10", "", "port=99999999999", "",
 ]

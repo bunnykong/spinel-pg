@@ -120,23 +120,44 @@ ci_check("connects_to_hostaddr", PG.parse_conninfo("host=/var/run/postgresql hos
 ci_check("default_socket_dir", PG.parse_conninfo("").host == "/tmp" && PG.parse_conninfo("").port == 5432)
 ci_check("unix_socket_query", PG.parse_conninfo("postgresql:///app?host=/var/run/postgresql").host == "/var/run/postgresql")
 
-# -- PG.connect's string and keywords (the pg gem's parse_connect_args) ---
+# -- PG.connect's arguments (the pg gem's parse_connect_args) --------------
 
-ci_check("args_keywords_override",
-  ci_render(PgConnInfo.from_args("postgresql://h/d?application_name=a", {application_name: "b", port: 5440})) ==
+def ci_args(args, settings)
+  r = "error"
+  begin
+    r = ci_render(PgConnInfo.from_args(args, settings))
+  rescue PG::ConnectionBad
+    r = "error"
+  rescue ArgumentError
+    r = "ArgumentError"
+  end
+  r
+end
+
+ci_check("args_keywords_override", ci_args(["postgresql://h/d?application_name=a"], {application_name: "b", port: 5440}) ==
   "dbname=[d] host=[h] port=[5440] application_name=[b]")
-ci_check("args_keywords_only",
-  ci_render(PgConnInfo.from_args("", {host: "db", port: 5432, dbname: "app", user: "u", password: "p w'\\x"})) ==
+ci_check("args_keywords_only", ci_args([], {host: "db", port: 5432, dbname: "app", user: "u", password: "p w'\\x"}) ==
   "user=[u] password=[p w'\\x] dbname=[app] host=[db] port=[5432]")
-ci_check("args_host_only_dir", ci_render(PgConnInfo.from_args("/var/run/postgresql", {})) == "host=[/var/run/postgresql]")
-ci_check("args_host_only_name", ci_render(PgConnInfo.from_args("db.internal", {dbname: "app"})) == "dbname=[app] host=[db.internal]")
-ci_check("args_nil_is_empty", ci_render(PgConnInfo.from_args("host=a", {host: nil})) == "host=[]")
-ci_check("args_string_key", ci_render(PgConnInfo.from_args("host=a", {"host" => "b"})) == "host=[b]")
-ci_check("args_hash", ci_render(PgConnInfo.from_args({"host" => "a", port: 1}, {})) == "host=[a] port=[1]")
-ci_check("args_requiressl", ci_render(PgConnInfo.from_args("", {requiressl: 1})) == "sslmode=[require]")
+ci_check("args_host_only_dir", ci_args(["/var/run/postgresql"], {}) == "host=[/var/run/postgresql]")
+ci_check("args_host_only_name", ci_args(["db.internal"], {dbname: "app"}) == "dbname=[app] host=[db.internal]")
+ci_check("args_nil_keyword_is_empty", ci_args(["host=a"], {host: nil}) == "host=[]")
+ci_check("args_string_key", ci_args(["host=a"], {"host" => "b"}) == "host=[b]")
+ci_check("args_hash", ci_args([{"host" => "a", port: 1}], {}) == "host=[a] port=[1]")
+ci_check("args_requiressl", ci_args([], {requiressl: 1}) == "sslmode=[require]")
+ci_check("args_none", ci_args([], {}) == "")
+ci_check("args_nil_is_empty_host", ci_args([nil], {}) == "host=[]")
+ci_check("args_empty_is_empty_host", ci_args([""], {}) == "host=[]")
+ci_check("args_two", ci_args(["db", 5432], {}) == "host=[db] port=[5432]")
+ci_check("args_two_string_port", ci_args(["db", "5432"], {application_name: "a"}) == "host=[db] port=[5432] application_name=[a]")
+ci_check("args_three_gem_order", ci_args(["db", 5432, "-c x=y"], {}) == "host=[db] port=[5432] options=[-c x=y]")
+ci_check("args_seven_gem_order", ci_args(["db", 5432, nil, "tty", "app", "u", "pw"], {}) ==
+  "user=[u] password=[pw] dbname=[app] host=[db] port=[5432]")
+ci_check("args_five_own_order", ci_args(["db", 5432, "app", "u", "pw"], {application_name: "a"}) ==
+  "user=[u] password=[pw] dbname=[app] host=[db] port=[5432] application_name=[a]")
+ci_check("args_eight", ci_args(["a", 1, nil, nil, "d", "u", "p", "x"], {}) == "ArgumentError")
 bad = ""
 begin
-  PgConnInfo.from_args("", {bogus: 1})
+  PgConnInfo.from_args([], {bogus: 1})
 rescue PG::ConnectionBad => e
   bad = e.message
 end
@@ -145,19 +166,25 @@ ci_check("args_unknown_keyword", bad == "pg: invalid connection option \"bogus\"
 # -- refused before any socket opens ----------------------------------------
 
 refused = [
-  "sslmode=require", "sslmode=require", "sslmode=verify-ca", "sslmode=verify-ca",
-  "sslmode=verify-full", "sslmode=verify-full", "sslmode=bogus", "sslmode=bogus",
-  "postgresql://h/d?ssl=true", "sslmode=require", "requiressl=1", "sslmode=require",
-  "sslnegotiation=direct", "sslnegotiation=direct", "sslcertmode=require", "sslcertmode=require",
-  "sslrootcert=system", "sslrootcert=system", "gssencmode=require", "gssencmode=require",
-  "channel_binding=require", "channel_binding=require", "target_session_attrs=read-write", "target_session_attrs=read-write",
-  "min_protocol_version=3.2", "min_protocol_version=3.2", "replication=database", "replication=database",
-  "client_encoding=LATIN1", "client_encoding=LATIN1", "service=mysvc", "service is not supported",
-  "passfile=/etc/pgpass", "passfile is not supported", "require_auth=scram-sha-256", "require_auth is not supported",
-  "requirepeer=postgres", "requirepeer is not supported", "host=a,b", "multi-host lists are not supported yet (host)",
-  "port=5432,5433", "multi-host lists are not supported yet (port)", "hostaddr=10.0.0.1,10.0.0.2", "(hostaddr)",
-  "postgresql://h1,h2/d", "(host)", "port=abc", "invalid port number \"abc\"", "port=0", "invalid port number",
-  "port=70000", "invalid port number", "port=-1", "invalid port number",
+  "sslmode=require", "this sslmode value is not supported yet", "sslmode=verify-ca", "this sslmode value",
+  "sslmode=verify-full", "this sslmode value", "sslmode=bogus", "this sslmode value",
+  "postgresql://h/d?ssl=true", "this sslmode value", "requiressl=1", "this sslmode value",
+  "sslnegotiation=direct", "this sslnegotiation value", "sslcertmode=require", "this sslcertmode value",
+  "sslrootcert=system", "sslrootcert=system", "gssencmode=require", "this gssencmode value",
+  "channel_binding=require", "this channel_binding value", "target_session_attrs=read-write", "this target_session_attrs value",
+  "min_protocol_version=3.2", "this min_protocol_version value", "max_protocol_version=2.0", "this max_protocol_version value",
+  "load_balance_hosts=RANDOM", "this load_balance_hosts value", "replication=database", "this replication value",
+  "client_encoding=LATIN1", "this client_encoding value", "client_encoding=auto", "this client_encoding value",
+  "options='-c client_encoding=LATIN1'", "client_encoding in options", "options=--CLIENT-ENCODING=LATIN1", "client_encoding in options",
+  "service=mysvc", "service is not supported", "passfile=/etc/pgpass", "passfile is not supported",
+  "require_auth=scram-sha-256", "require_auth is not supported", "requirepeer=postgres", "requirepeer is not supported",
+  "host=a,b", "multi-host lists are not supported yet (host)", "port=5432,5433", "multi-host lists are not supported yet (port)",
+  "hostaddr=10.0.0.1,10.0.0.2", "(hostaddr)", "postgresql://h1,h2/d", "(host)",
+  "hostaddr=/tmp", "hostaddr is not a numeric IP address", "hostaddr=localhost", "hostaddr is not a numeric IP address",
+  "hostaddr=db1", "hostaddr is not a numeric IP address",
+  "port=abc", "invalid port number", "port=0", "invalid port number", "port=70000", "invalid port number",
+  "port=-1", "invalid port number", "port=' '", "invalid port number", "port='1 2'", "invalid port number",
+  "port=0x10", "invalid port number", "port=99999999999", "invalid port number",
 ]
 i = 0
 while i < refused.length
@@ -166,8 +193,43 @@ while i < refused.length
 end
 ci_check("refuse_tls_note", ci_refusal("sslmode=require").include?("TLS is not implemented"))
 
+# What libpq refuses (the table is checked against libpq), this client refuses.
+mismatches = 0
+i = 0
+while i < CONNINFO_REFUSED.length
+  ci_clear_env
+  CONNINFO_REFUSED[i + 1].split(";").each do |pair|
+    eq = pair.index("=").to_i
+    ENV[pair[0, eq]] = pair[eq + 1, pair.length - eq - 1]
+  end
+  if ci_refusal(CONNINFO_REFUSED[i]) == ""
+    puts "ACCEPTED " + CONNINFO_REFUSED[i] + " / " + CONNINFO_REFUSED[i + 1]
+    mismatches += 1
+  end
+  i += 2
+end
+ci_clear_env
+ci_check("refused_cases_" + (CONNINFO_REFUSED.length / 2).to_s, mismatches == 0)
+
+# Given as "", these never fall back to libpq's default; libpq refuses them.
+PgConnInfo::NOT_EMPTY.each do |key|
+  ci_check("refuse_empty " + key, ci_refusal("host=db " + key + "=''").include?(key + " is empty"))
+  ci_clear_env
+  ENV[PgConnInfo::KEYWORDS[PgConnInfo::KEYWORDS.index(key).to_i + 1]] = ""
+  ci_check("refuse_env_empty " + key, ci_refusal("host=db").include?(key + " is empty"))
+  ci_clear_env
+end
+ENV["PGSSLMODE"] = "require"
+ci_check("empty_never_weakens_env_sslmode", ci_refusal("host=db sslmode=''").include?("sslmode is empty"))
+nil_kw = ""
+begin
+  PgConnInfo.from_args([], {host: "db", sslmode: nil}).check!
+rescue PG::ConnectionBad => e
+  nil_kw = e.message
+end
+ci_check("nil_never_weakens_env_sslmode", nil_kw.include?("sslmode is empty"))
 ENV["PGSSLMODE"] = "verify-full"
-ci_check("refuse_env_sslmode", ci_refusal("host=db").include?("sslmode=verify-full"))
+ci_check("refuse_env_sslmode", ci_refusal("host=db").include?("this sslmode value"))
 ci_check("explicit_beats_env_sslmode", ci_refusal("host=db sslmode=disable") == "")
 ci_clear_env
 ENV["PGSERVICE"] = "mysvc"
@@ -178,9 +240,24 @@ ci_check("refuse_env_passfile", ci_refusal("").include?("passfile is not support
 ci_clear_env
 
 accepted = ["", "sslmode=disable", "sslmode=allow", "sslmode=prefer", "gssencmode=disable",
-  "channel_binding=disable", "client_encoding=UTF8", "target_session_attrs=any", "replication=false",
-  "sslrootcert=/etc/ssl/root.crt", "connect_timeout=5 keepalives=1", "postgresql://[::1]:5433/d"]
+  "channel_binding=disable", "client_encoding=UTF8", "client_encoding=UNICODE", "client_encoding=Utf8",
+  "client_encoding=UTF_8", "client_encoding=''", "target_session_attrs=any", "replication=false",
+  "replication=FALSE", "replication=f", "replication=N", "replication=''", "max_protocol_version=3.2",
+  "max_protocol_version=latest", "load_balance_hosts=random", "passfile=''", "require_auth=''",
+  "sslrootcert=/etc/ssl/root.crt", "connect_timeout=5 keepalives=1", "postgresql://[::1]:5433/d",
+  "hostaddr=127.0.0.1", "hostaddr=::1", "hostaddr=::ffff:192.0.2.1", "hostaddr='fe80::1%lo0'", "hostaddr=127.1", "hostaddr=''"]
 accepted.each { |s| ci_check("accept " + s, ci_refusal(s) == "") }
+
+ports = ["0016471", " 16471", "16471 ", "+16471", "\t+0016471\n"]
+ports.each { |p| ci_check("port " + p.strip, PG.parse_conninfo("port='" + p + "'").port == 16471) }
+
+# application_name given as "" (or PGAPPNAME="") is sent as nothing, as in libpq.
+ci_check("app_explicit_empty", PG.parse_conninfo("application_name='' fallback_application_name=fb").startup_params.length == 0)
+ENV["PGAPPNAME"] = ""
+ci_check("app_env_empty", PG.parse_conninfo("fallback_application_name=fb").startup_params.length == 0)
+ENV["PGAPPNAME"] = "envapp"
+ci_check("app_empty_over_env", PG.parse_conninfo("application_name='' fallback_application_name=fb").startup_params.length == 0)
+ci_clear_env
 
 # -- secrets stay out of inspect and error messages ------------------------
 
@@ -243,7 +320,14 @@ leaks = [
   "postgresql://h/d?requiressl=1\0MARKA", "a NUL byte in requiressl",
   "password=MARKA port=abc", "invalid port number",
   "password=MARKA host=a,b", "multi-host lists are not supported yet",
-  "postgresql://u:MARKA@h/d?sslmode=require", "sslmode=require is not supported yet",
+  "postgresql://u:MARKA@h/d?sslmode=require", "this sslmode value is not supported yet",
+  "postgresql://u:MARKA/1@h/d", "invalid port number",
+  "postgresql://u:MARKA@h:MARKB/d", "invalid port number",
+  "postgresql://h/d?password=MARKA&sslmode=MARKB", "this sslmode value is not supported yet",
+  "postgresql://h/d?password=MARKA&replication=MARKB", "this replication value is not supported yet",
+  "postgresql://h/d?password=MARKA&hostaddr=MARKB", "hostaddr is not a numeric IP address",
+  "postgresql://h/d?password=MARKA&options=-c%20client_encoding%3DMARKB", "client_encoding in options",
+  "postgresql://h/d?password=MARKA&service=MARKB", "service is not supported yet",
 ]
 i = 0
 while i < leaks.length

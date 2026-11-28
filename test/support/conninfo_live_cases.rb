@@ -73,6 +73,27 @@ def run_live_conninfo(port, dir, password, password_in_uri)
   c = PG.connect(fallback_application_name: "fb")
   live_show("fb_only     ", c)
 
+  ENV["PGAPPNAME"] = "envapp"
+  live_show("two_args    ", PG.connect("127.0.0.1", port))
+  live_show("str_port    ", PG.connect("127.0.0.1", p))
+  puts "block        " + PG.connect("127.0.0.1", port) { |conn| conn.exec("SELECT 6 * 7").getvalue(0, 0).to_s }
+  live_try("nil_arg     ", nil)
+  live_try("empty_arg   ", "")
+  live_try("app_empty   ", "postgresql://127.0.0.1/?application_name=&fallback_application_name=fb")
+  ENV["PGAPPNAME"] = ""
+  live_try("env_app_none", "postgresql://127.0.0.1/?fallback_application_name=fb")
+  ENV["PGAPPNAME"] = "envapp"
+  ENV["PGSSLMODE"] = "require"
+  live_try("ssl_empty   ", "postgresql://127.0.0.1/?sslmode=")
+  begin
+    live_show("ssl_nil_kw  ", PG.connect(host: "127.0.0.1", sslmode: nil))
+  rescue PG::Error
+    puts "ssl_nil_kw   refused"
+  end
+  ENV.delete("PGSSLMODE")
+  live_try("padded_port ", "host=127.0.0.1 port=' +00" + p + " ' application_name=pad")
+  live_try("hostaddr_dns", "hostaddr=localhost")
+
   ENV["PGPASSWORD"] = "wrong-placeholder"
   live_try("url_pw_wins ", "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=pw")
   live_try("env_pw_wrong", "postgresql://spinel_test@127.0.0.1:" + p + "/postgres")

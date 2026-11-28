@@ -64,7 +64,8 @@ info.inspect       # => #<PgConnInfo user="app" password=[redacted] ...>
   unquoted space, or raw `&` and `=`, makes its tail read as a keyword. `inspect` and `pretty_print` redact the
   password, `sslpassword`, the SCRAM keys and `oauth_client_secret`.
 
-`PG.connect` takes the pg gem's forms as well as the positional one:
+`PG.connect` takes the pg gem's forms as well as this client's
+five-argument one:
 
 ```ruby
 PG.connect(ENV["DATABASE_URL"])                       # a URI or key=value string
@@ -72,45 +73,69 @@ PG.connect("postgresql:///app?host=/var/run/postgresql")
 PG.connect("host=db dbname=app", options: "-c TimeZone=UTC")   # keywords override the string
 PG.connect(host: "db", port: 5432, dbname: "app", user: "app", application_name: "web")
 PG.connect({"host" => "db", "dbname" => "app"})                # a Hash of settings
-PG.connect("127.0.0.1", 5432, "app", "app", "secret")          # positional, unchanged
+PG.connect("db", 5432)                                         # the gem's positional order
+PG.connect("127.0.0.1", 5432, "app", "app", "secret")          # five: host, port, dbname, user, password
+PG.connect(ENV["DATABASE_URL"]) { |conn| conn.exec("SELECT 1") }   # closes conn, returns the block's value
 ```
 
-What the string and keywords leave out comes from libpq's environment
-variables (`PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
-`PGDATABASE`, `PGAPPNAME`, `PGOPTIONS` and the rest of libpq's list), then
-from libpq's defaults: port 5432, the socket directory `/tmp`, the user
-from `$USER` (libpq asks the operating system), and a database named
-after the user. As in libpq, a setting given as an empty string counts as
-given: `host=''` takes the default, not `PGHOST`. A `hostaddr` is where
-the client connects. A single string with no `=` or `://` is a host, as
-in the gem. The positional form reads no environment.
+Positional arguments follow the gem's order (host, port, options, tty,
+dbname, user, password; tty is ignored), except that five keep this
+client's order. Five alone read no environment, as before; with
+keywords they resolve like the other forms. As in the gem, a single
+string with no `=` or `://` is a host, and `nil` or `""` names the empty
+host, so `PG.connect(ENV["DATABASE_URL"])` with the variable unset uses
+the default socket, not `PGHOST`. A port may be an Integer or a String,
+read as libpq reads it: blanks, a sign and leading zeros are allowed.
 
-`options` and `application_name` (else `PGAPPNAME`, else
-`fallback_application_name`) travel in the StartupMessage, so
+What the arguments leave out comes from libpq's environment variables
+(`PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`,
+`PGAPPNAME`, `PGOPTIONS` and the rest of libpq's list), then from
+libpq's defaults: port 5432, the socket directory `/tmp`, the user from
+`$USER` (libpq asks the operating system), and a database named after
+the user. As in libpq, a setting given as an empty string counts as
+given: `host=''` takes the default, not `PGHOST`. A `hostaddr`, which
+must be a numeric IP address, is where the client connects.
+
+`options` and `application_name` travel in the StartupMessage, so
 `options: "-c TimeZone=UTC -c search_path=app,public"` costs no round
-trip after connecting.
+trip after connecting. `application_name`, else `PGAPPNAME`, counts even
+when empty, as in libpq; only when neither is set does
+`fallback_application_name` apply. The pg gem also fills
+`fallback_application_name` with the program's name; this client does not.
 
-These are refused with `PG::ConnectionBad` before any socket opens:
+These are refused with `PG::ConnectionBad` before any socket opens. The
+message names the setting, never its value:
 
 - `sslmode` `require`, `verify-ca` and `verify-full`, `sslnegotiation=direct`,
   `sslcertmode=require` and `sslrootcert=system`, because TLS is not
   implemented. `disable`, `allow` and `prefer` connect without TLS, as
   libpq does when the server refuses SSL. Against a server that offers
   SSL, libpq's `prefer`, its default, would encrypt; this client does not.
-- Multi-host lists in `host`, `hostaddr` or `port`.
+- An empty `sslmode`, `sslnegotiation`, `sslcertmode`, `gssencmode`,
+  `channel_binding`, `target_session_attrs`, `min_protocol_version`,
+  `max_protocol_version`, `load_balance_hosts` or `service`, given or in
+  the environment, as libpq refuses it. An empty setting never falls back
+  to a weaker default: `sslmode=''` with `PGSSLMODE=require` is refused.
+- Multi-host lists in `host`, `hostaddr` or `port`, and a `hostaddr` that
+  is not a numeric IP address.
 - `service` and `passfile` (and `PGSERVICE`, `PGPASSFILE`); `~/.pgpass` is
   not read.
-- `require_auth`, `requirepeer`, `replication`, `target_session_attrs`
-  other than `any`, `gssencmode` or `channel_binding` set to `require`,
-  `min_protocol_version` above 3.0, and `client_encoding` other than UTF8.
+- `require_auth`, `requirepeer`, `replication` other than false,
+  `target_session_attrs` other than `any`, `gssencmode` or
+  `channel_binding` set to `require`, `min_protocol_version` above 3.0,
+  `max_protocol_version` other than 3.0, 3.2 or `latest`,
+  `load_balance_hosts` other than `disable` or `random`, and
+  `client_encoding` other than UTF8 (in any case, or `UNICODE`), in its
+  own setting or through `options`.
 
 Other libpq keywords are accepted and have no effect yet:
-`connect_timeout`, the keepalive settings, `tcp_user_timeout`,
-`load_balance_hosts`, the GSS and OAuth settings, and the TLS file
-settings, which libpq also leaves unused without TLS.
+`connect_timeout`, the keepalive settings, `tcp_user_timeout`, the GSS
+and OAuth settings, and the TLS file settings, which libpq also leaves
+unused without TLS.
 
-`test/support/conninfo_cases.rb` holds 100 inputs and 13 resolution cases
-with libpq's answers; `test/conninfo_test.rb` checks them on both runtimes.
+`test/support/conninfo_cases.rb` holds 100 inputs, 15 resolution cases
+and 30 refused settings with libpq's answers; `test/conninfo_test.rb`
+checks them on both runtimes.
 
 `ftype(column)` reports the PostgreSQL type OID from the result's
 RowDescription, including zero-row results. Column indexes are zero-based.

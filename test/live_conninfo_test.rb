@@ -33,7 +33,21 @@ run_live_conninfo(PORT, DIR, PW, PW_URI)
 c = PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW)
 puts "positional   " + c.exec("SELECT current_user").getvalue(0, 0).to_s + " app=" + c.exec("SHOW application_name").getvalue(0, 0).to_s
 c.close
-["sslmode=require", "sslmode=verify-full", "host=127.0.0.1,localhost", "passfile=/nonexistent", "service=none"].each do |s|
+c = PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW, application_name: "five")
+puts "five_and_kw  app=" + c.exec("SHOW application_name").getvalue(0, 0).to_s
+c.close
+last = nil
+v = PG.connect("127.0.0.1", PORT.to_s, "postgres", "spinel_test", PW) { |conn| last = conn; conn.ready? }
+puts "block_closes " + (v && !last.nil? && last.transaction_status == PG::PQTRANS_UNKNOWN).to_s
+raised = ""
+begin
+  PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW) { |conn| last = conn; conn.exec("SELECT 1/0") }
+rescue PG::Error => e
+  raised = e.class.to_s
+end
+puts "block_raises " + raised + " closed=" + (last.transaction_status == PG::PQTRANS_UNKNOWN).to_s
+["sslmode=require", "sslmode=verify-full", "host=127.0.0.1,localhost", "passfile=/nonexistent", "service=none",
+ "options='-c client_encoding=LATIN1'"].each do |s|
   msg = ""
   begin
     PG.connect("host=127.0.0.1 port=" + PORT.to_s + " user=spinel_test password='" + PW + "' " + s)

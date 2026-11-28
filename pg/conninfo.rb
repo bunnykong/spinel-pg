@@ -40,11 +40,22 @@ class PgConnInfo
   SECRETS = ["password", "sslpassword", "scram_client_key", "scram_server_key", "oauth_client_secret"]
 
   # Settings this client can't honor yet, with the values it can (none:
-  # the setting must be unset). libpq's default is always among them.
+  # the setting must be unset). libpq's default is always among them;
+  # replication and client_encoding compare without case.
   LIMITS = ("sslmode=disable,allow,prefer sslnegotiation=postgres sslcertmode=disable,allow " +
     "gssencmode=disable,prefer channel_binding=disable,prefer target_session_attrs=any " +
-    "min_protocol_version=3.0 replication=false,off,no,0 client_encoding=UTF8,utf8,UTF-8,utf-8 " +
+    "min_protocol_version=3.0 max_protocol_version=3.0,3.2,latest load_balance_hosts=disable,random " +
+    "replication=false,f,off,no,n,0 client_encoding=utf8,utf-8,utf_8,unicode " +
     "service= passfile= require_auth= requirepeer=").split(" ")
+
+  # libpq 18 refuses these given as "", explicitly or in the environment,
+  # rather than falling back to the default.
+  NOT_EMPTY = ["sslmode", "sslnegotiation", "sslcertmode", "gssencmode", "channel_binding",
+    "target_session_attrs", "min_protocol_version", "max_protocol_version", "load_balance_hosts", "service"]
+
+  # Positional settings: the pg gem's order, and this client's own for five.
+  GEM_ORDER = ["host", "port", "options", "tty", "dbname", "user", "password"]
+  FIVE_ORDER = ["host", "port", "dbname", "user", "password"]
 
   def self.parse(str)
     info = PgConnInfo.new
@@ -58,17 +69,26 @@ class PgConnInfo
     info
   end
 
-  # PG.connect's arguments, as the pg gem combines them: a Hash of
-  # settings, or a string, where one without "=" or "://" names the
-  # host; keywords override either.
-  def self.from_args(conninfo, settings)
+  # PG.connect's arguments, as the pg gem's parse_connect_args reads
+  # them: one Hash; one string, which names the host when it has no "="
+  # or "://" (nil and "" name the empty host); or positional settings.
+  # Keywords override them all.
+  def self.from_args(args, settings)
     info = PgConnInfo.new
-    if conninfo.is_a?(Hash)
-      info.set_all(conninfo)
-    elsif conninfo.include?("=") || conninfo.include?("://")
-      info = PgConnInfo.parse(conninfo)
-    elsif conninfo != ""
-      info.set("host", conninfo)
+    if args.length == 1 && args[0].is_a?(Hash)
+      info.set_all(args[0])
+    elsif args.length == 1
+      s = args[0].to_s
+      if s.include?("=") || s.include?("://")
+        info = PgConnInfo.parse(s)
+      else
+        info.set("host", s)
+      end
+    elsif args.length > 7
+      raise ArgumentError, "PG.connect: at most 7 positional arguments"
+    else
+      order = args.length == 5 ? FIVE_ORDER : GEM_ORDER
+      args.each_with_index { |v, i| info.set(order[i], v.to_s) if !v.nil? && order[i] != "tty" }
     end
     info.set_all(settings)
     info
@@ -147,6 +167,13 @@ class PgConnInfo
 
   # -- resolved for a connection --------------------------------------------
 
+  # Given, or in the environment, even as "".
+  def present?(key)
+    i = slot(key)
+    env = KEYWORDS[i * 2 + 1]
+    @given[i] == 1 || (env != "-" && ENV.key?(env))
+  end
+
   # Given, else the environment, else "" (libpq's default applies).
   def setting(key)
     i = slot(key)
@@ -166,10 +193,45 @@ class PgConnInfo
   def port
     p = setting("port")
     return 5432 if p == ""
-    ok = p.bytesize <= 5
-    p.each_byte { |b| ok = false if b < 48 || b > 57 }
-    raise_bad("invalid port number \"" + p + "\"") if !ok || p.to_i < 1 || p.to_i > 65535
-    p.to_i
+    n = port_number(p)
+    raise_bad("invalid port number") if n < 0
+    n
+  end
+
+  # As libpq's pqParseIntParam reads it (strtol: blanks, a sign, digits,
+  # blanks), then 1 to 65535; -1 otherwise.
+  def port_number(p)
+    n = p.bytesize
+    i = 0
+    i += 1 while i < n && space?(p.getbyte(i))
+    sign = i < n && p.getbyte(i) == 45 ? -1 : 1
+    i += 1 if i < n && (p.getbyte(i) == 43 || p.getbyte(i) == 45)
+    d = i
+    v = 0
+    while i < n && p.getbyte(i) >= 48 && p.getbyte(i) <= 57
+      v = v * 10 + p.getbyte(i) - 48 if v <= 65535
+      i += 1
+    end
+    return -1 if i == d
+    i += 1 while i < n && space?(p.getbyte(i))
+    v = v * sign
+    i == n && v >= 1 && v <= 65535 ? v : -1
+  end
+
+  # libpq takes hostaddr only as a numeric address: IPv6, or IPv4 in one
+  # to four dotted parts.
+  def numeric_address?(a)
+    v6 = a.include?(":")
+    return false if !v6 && (a.split(".", -1).length > 4 || a.split(".", -1).include?(""))
+    i = 0
+    while i < a.bytesize
+      b = a.getbyte(i)
+      break if v6 && b == 37
+      hex = (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+      return false if !((b >= 48 && b <= 57) || b == 46 || (v6 && (b == 58 || hex)))
+      i += 1
+    end
+    i > 0
   end
 
   # libpq takes the operating system's user name; this reads $USER.
@@ -190,7 +252,7 @@ class PgConnInfo
 
   # Name/value pairs for the StartupMessage, so the server applies them
   # with no SET round trip: options (e.g. "-c TimeZone=UTC") and
-  # application_name, else fallback_application_name.
+  # application_name (even "", as in libpq), else fallback_application_name.
   def startup_params
     out = [""]
     out.delete_at(0)
@@ -199,8 +261,7 @@ class PgConnInfo
       out.push("options")
       out.push(o)
     end
-    app = setting("application_name")
-    app = setting("fallback_application_name") if app == ""
+    app = present?("application_name") ? setting("application_name") : setting("fallback_application_name")
     if app != ""
       out.push("application_name")
       out.push(app)
@@ -209,22 +270,33 @@ class PgConnInfo
   end
 
   # Refuse, before any socket opens, what this client can't honor yet.
+  # Values are never repeated: a password's raw "&" and "=" can put its
+  # tail into any setting.
   def check!
     LIMITS.each do |limit|
       eq = limit.index("=").to_i
       key = limit[0, eq]
+      next if !present?(key)
       allowed = limit[eq + 1, limit.length - eq - 1]
       v = setting(key)
+      v = v.downcase if key == "replication" || key == "client_encoding"
+      raise_bad(key + " is empty") if v == "" && NOT_EMPTY.include?(key)
       next if v == "" || allowed.split(",").include?(v)
       raise_bad(key + " is not supported yet") if allowed == ""
-      raise_bad(key + "=" + v + " is not supported yet (supported: " + allowed + ")" + tls_note(key))
+      raise_bad("this " + key + " value is not supported yet (supported: " + allowed + ")" + tls_note(key))
     end
     if setting("sslrootcert") == "system"
       raise_bad("sslrootcert=system is not supported yet" + tls_note("ssl"))
     end
+    o = setting("options").downcase
+    if o.include?("client_encoding") || o.include?("client-encoding")
+      raise_bad("client_encoding in options is not supported (UTF8 only)")
+    end
     ["host", "hostaddr", "port"].each do |key|
       raise_bad("multi-host lists are not supported yet (" + key + ")") if setting(key).include?(",")
     end
+    a = setting("hostaddr")
+    raise_bad("hostaddr is not a numeric IP address") if a != "" && !numeric_address?(a)
     port
     nil
   end

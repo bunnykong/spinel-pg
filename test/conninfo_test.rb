@@ -45,6 +45,10 @@ ci_check("parse_cases_" + (CONNINFO_CASES.length / 2).to_s, mismatches == 0)
 info = PG.parse_conninfo("postgresql://app@db/app")
 ci_check("unset_is_nil", info["password"].nil? && info["host"] == "db")
 ci_check("keyword_order", info.keys.join(",") == "user,dbname,host")
+changed = PG.parse_conninfo("password=PLACEHOLDER-PW host=h")
+changed.keys.each { |k| k.upcase! }
+ci_check("keys_are_copies", changed.keys.join(",") == "password,host" && !changed.inspect.include?("PLACEHOLDER") &&
+  PG.parse_conninfo("password=x")["password"] == "x")
 
 # -- secrets stay out of inspect and error messages ------------------------
 

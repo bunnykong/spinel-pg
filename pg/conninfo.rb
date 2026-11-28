@@ -85,13 +85,14 @@ class PgConnInfo
     @vals[i]
   end
 
-  # Keywords given, in libpq's order.
+  # Keywords given, in libpq's order. Copies, as the pg gem returns: a
+  # caller changing one must not change the table.
   def keys
     out = [""]
     out.delete_at(0)
     i = 0
     while i < @given.length
-      out.push(KEYWORDS[i * 2]) if @given[i] == 1
+      out.push(KEYWORDS[i * 2].dup) if @given[i] == 1
       i += 1
     end
     out

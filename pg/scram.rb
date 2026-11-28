@@ -286,7 +286,9 @@ class PgScram
         @server_signature_b64 = ""
         return ""
       end
-      if snonce.byteslice(0, @cnonce.bytesize) != @cnonce
+      # client_final clears the client nonce once it has run; an empty one means a repeated
+      # SASLContinue, and an empty prefix would match any server nonce.
+      if @cnonce.bytesize == 0 || snonce.byteslice(0, @cnonce.bytesize) != @cnonce
         @error = "scram: server nonce does not extend client nonce"
         @server_signature_b64 = ""
         return ""

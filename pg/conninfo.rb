@@ -1,0 +1,287 @@
+# Connection settings as libpq reads them: a conninfo string
+# ("host=db port=5432 dbname=app") or a postgres:// URI, parsed as
+# PQconninfoParse parses it.
+#
+# Pure Ruby with no FFI, so the tests run it on CRuby and on Spinel.
+# Error messages name the setting, never a value that may be secret.
+require "pg/errors"
+
+module PG
+  # A string's settings as libpq's PQconninfoParse reads them: nothing
+  # from the environment, no defaults.
+  def self.parse_conninfo(str)
+    PgConnInfo.parse(str)
+  end
+end
+
+class PgConnInfo
+  # libpq 18's keywords in its order, each followed by the environment
+  # variable libpq falls back to ("-" when there is none).
+  KEYWORDS = ("service PGSERVICE user PGUSER password PGPASSWORD passfile PGPASSFILE " +
+    "channel_binding PGCHANNELBINDING connect_timeout PGCONNECT_TIMEOUT dbname PGDATABASE " +
+    "host PGHOST hostaddr PGHOSTADDR port PGPORT client_encoding PGCLIENTENCODING " +
+    "options PGOPTIONS application_name PGAPPNAME fallback_application_name - " +
+    "keepalives - keepalives_idle - keepalives_interval - keepalives_count - " +
+    "tcp_user_timeout - sslmode PGSSLMODE sslnegotiation PGSSLNEGOTIATION " +
+    "sslcompression PGSSLCOMPRESSION sslcert PGSSLCERT sslkey PGSSLKEY " +
+    "sslcertmode PGSSLCERTMODE sslpassword - sslrootcert PGSSLROOTCERT sslcrl PGSSLCRL " +
+    "sslcrldir PGSSLCRLDIR sslsni PGSSLSNI requirepeer PGREQUIREPEER " +
+    "require_auth PGREQUIREAUTH min_protocol_version PGMINPROTOCOLVERSION " +
+    "max_protocol_version PGMAXPROTOCOLVERSION ssl_min_protocol_version PGSSLMINPROTOCOLVERSION " +
+    "ssl_max_protocol_version PGSSLMAXPROTOCOLVERSION gssencmode PGGSSENCMODE " +
+    "krbsrvname PGKRBSRVNAME gsslib PGGSSLIB gssdelegation PGGSSDELEGATION replication - " +
+    "target_session_attrs PGTARGETSESSIONATTRS load_balance_hosts PGLOADBALANCEHOSTS " +
+    "scram_client_key - scram_server_key - oauth_issuer - oauth_client_id - " +
+    "oauth_client_secret - oauth_scope - sslkeylogfile -").split(" ")
+
+  # Shown as [redacted] by inspect.
+  SECRETS = ["password", "sslpassword", "scram_client_key", "scram_server_key", "oauth_client_secret"]
+
+  def self.parse(str)
+    info = PgConnInfo.new
+    if str.start_with?("postgresql://")
+      info.parse_uri(str, 13)
+    elsif str.start_with?("postgres://")
+      info.parse_uri(str, 11)
+    else
+      info.parse_pairs(str)
+    end
+    info
+  end
+
+  def initialize
+    @vals = Array.new(KEYWORDS.length / 2, "")
+    @given = Array.new(KEYWORDS.length / 2, 0)
+  end
+
+  def slot(key)
+    i = 0
+    while i < KEYWORDS.length
+      return i / 2 if KEYWORDS[i] == key
+      i += 2
+    end
+    -1
+  end
+
+  # Store one setting, as libpq's conninfo_storeval does.
+  def set(key, value)
+    if key == "requiressl"
+      key = "sslmode"
+      value = value.start_with?("1") ? "require" : "prefer"
+    end
+    i = slot(key)
+    raise_bad("invalid connection option \"" + key + "\"") if i < 0
+    raise_bad("a NUL byte in " + key) if value.include?("\0")
+    @vals[i] = value
+    @given[i] = 1
+    self
+  end
+
+  # The value given for `key`, or nil.
+  def [](key)
+    i = slot(key)
+    return nil if i < 0 || @given[i] == 0
+    @vals[i]
+  end
+
+  # Keywords given, in libpq's order.
+  def keys
+    out = [""]
+    out.delete_at(0)
+    i = 0
+    while i < @given.length
+      out.push(KEYWORDS[i * 2]) if @given[i] == 1
+      i += 1
+    end
+    out
+  end
+
+  def inspect
+    s = "#<PgConnInfo"
+    i = 0
+    while i < @given.length
+      if @given[i] == 1
+        k = KEYWORDS[i * 2]
+        s = s + " " + k + "=" + (SECRETS.include?(k) ? "[redacted]" : @vals[i].inspect)
+      end
+      i += 1
+    end
+    s + ">"
+  end
+
+  def pretty_print(q)
+    q.text(inspect)
+  end
+
+  def raise_bad(message)
+    raise PG::ConnectionBad.new("pg: " + message, PgErrorResult.new(""))
+  end
+
+  # -- key=value ------------------------------------------------------------
+
+  def space?(b)
+    b == 32 || (b >= 9 && b <= 13)
+  end
+
+  # libpq's conninfo_parse: blanks separate pairs and may surround "=";
+  # a value is bare or single-quoted, and a backslash escapes the next
+  # byte in either.
+  def parse_pairs(s)
+    n = s.bytesize
+    i = 0
+    while i < n
+      if space?(s.getbyte(i))
+        i += 1
+        next
+      end
+      k = i
+      i += 1 while i < n && s.getbyte(i) != 61 && !space?(s.getbyte(i))
+      key = s.byteslice(k, i - k)
+      i += 1 while i < n && space?(s.getbyte(i))
+      # Offsets, not text: an unquoted password's tail would read as a keyword.
+      raise_bad("missing \"=\" after offset " + k.to_s + " in the connection string") if i >= n || s.getbyte(i) != 61
+      raise_bad("invalid connection option at offset " + k.to_s + " in the connection string") if slot(key) < 0 && key != "requiressl"
+      i += 1
+      i += 1 while i < n && space?(s.getbyte(i))
+      quoted = i < n && s.getbyte(i) == 39
+      i += 1 if quoted
+      val = "".b
+      while true
+        if i >= n
+          raise_bad("unterminated quoted string in the connection string") if quoted
+          break
+        end
+        b = s.getbyte(i)
+        i += 1
+        break if (quoted && b == 39) || (!quoted && space?(b))
+        if b == 92
+          val = val + s.byteslice(i, 1).b if i < n
+          i += 1
+        else
+          val = val + s.byteslice(i - 1, 1).b
+        end
+      end
+      set(key, val.force_encoding("UTF-8"))
+    end
+  end
+
+  # -- URI ------------------------------------------------------------------
+
+  # libpq's conninfo_uri_parse_options:
+  # scheme://[user[:password]@][host][:port][,...][/dbname][?key=value&...]
+  def parse_uri(s, p)
+    n = s.bytesize
+    q = p
+    q += 1 while q < n && s.getbyte(q) != 64 && s.getbyte(q) != 47
+    if q < n && s.getbyte(q) == 64
+      c = p
+      c += 1 while c < q && s.getbyte(c) != 58
+      set("user", decode(s.byteslice(p, c - p), "user")) if c > p
+      set("password", decode(s.byteslice(c + 1, q - c - 1), "password")) if q > c + 1
+      p = q + 1
+    end
+    hosts = ""
+    ports = ""
+    term = 0
+    while true
+      if p < n && s.getbyte(p) == 91
+        h = p + 1
+        p = h
+        p += 1 while p < n && s.getbyte(p) != 93
+        raise_bad("invalid URI: no \"]\" after the IPv6 host") if p >= n
+        raise_bad("invalid URI: empty IPv6 host") if p == h
+        hosts = hosts + s.byteslice(h, p - h)
+        p += 1
+        term = p < n ? s.getbyte(p) : 0
+        raise_bad("invalid URI: unexpected character after the IPv6 host") if term != 0 && term != 58 && term != 47 && term != 63 && term != 44
+      else
+        h = p
+        p += 1 while p < n && s.getbyte(p) != 58 && s.getbyte(p) != 47 && s.getbyte(p) != 63 && s.getbyte(p) != 44
+        hosts = hosts + s.byteslice(h, p - h)
+        term = p < n ? s.getbyte(p) : 0
+      end
+      if term == 58
+        p += 1
+        h = p
+        p += 1 while p < n && s.getbyte(p) != 47 && s.getbyte(p) != 63 && s.getbyte(p) != 44
+        ports = ports + s.byteslice(h, p - h)
+        term = p < n ? s.getbyte(p) : 0
+      end
+      break if term != 44
+      p += 1
+      hosts = hosts + ","
+      ports = ports + ","
+    end
+    set("host", decode(hosts, "host")) if hosts != ""
+    set("port", decode(ports, "port")) if ports != ""
+    if term == 47
+      p += 1
+      h = p
+      p += 1 while p < n && s.getbyte(p) != 63
+      set("dbname", decode(s.byteslice(h, p - h), "dbname")) if p > h
+      term = p < n ? 63 : 0
+    end
+    parse_query(s, p + 1) if term == 63
+  end
+
+  # libpq's conninfo_uri_parse_params: key=value pairs split on "&",
+  # each part percent-decoded once; "+" stays "+".
+  def parse_query(s, p)
+    n = s.bytesize
+    while p < n
+      k = p
+      eq = -1
+      while p < n && s.getbyte(p) != 38
+        if s.getbyte(p) == 61
+          raise_bad("invalid URI: extra \"=\" in a query parameter") if eq >= 0
+          eq = p
+        end
+        p += 1
+      end
+      raise_bad("invalid URI: missing \"=\" in a query parameter") if eq < 0
+      key = decode(s.byteslice(k, eq - k), "query parameter name")
+      val = decode(s.byteslice(eq + 1, p - eq - 1), key)
+      if key == "ssl" && val == "true"
+        key = "sslmode"
+        val = "require"
+      end
+      raise_bad("invalid URI query parameter \"" + key + "\"") if slot(key) < 0 && key != "requiressl"
+      set(key, val)
+      p += 1
+    end
+  end
+
+  # RFC 3986 percent-decoding, as libpq's conninfo_uri_decode: %XX only,
+  # never %00, and no form-style "+" to space. Since libpq 17, raw
+  # spaces around a part are dropped and one inside it is refused.
+  def decode(raw, what)
+    out = "".b
+    n = raw.bytesize
+    i = 0
+    i += 1 while i < n && raw.getbyte(i) == 32
+    while i < n && raw.getbyte(i) != 32
+      b = raw.getbyte(i)
+      if b != 37
+        out = out + raw.byteslice(i, 1).b
+        i += 1
+        next
+      end
+      hi = i + 1 < n ? hex(raw.getbyte(i + 1)) : -1
+      lo = i + 2 < n ? hex(raw.getbyte(i + 2)) : -1
+      raise_bad("invalid URI: bad percent-encoding in the " + what) if hi < 0 || lo < 0
+      raise_bad("invalid URI: %00 in the " + what) if hi == 0 && lo == 0
+      out = out + [hi * 16 + lo].pack("C")
+      i += 3
+    end
+    i += 1 while i < n && raw.getbyte(i) == 32
+    raise_bad("invalid URI: a space in the " + what + " (write it as %20)") if i < n
+    out.force_encoding("UTF-8")
+  end
+
+  def hex(b)
+    return b - 48 if b >= 48 && b <= 57
+    return b - 55 if b >= 65 && b <= 70
+    return b - 87 if b >= 97 && b <= 102
+    -1
+  end
+end

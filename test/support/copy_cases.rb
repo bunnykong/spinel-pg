@@ -184,8 +184,18 @@ def run_live_copy(client)
                                                  live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   # Slow trigger hitting statement_timeout raises PG::QueryCanceled (57014), not FeatureNotSupported.
-  client.exec("SET statement_timeout = 20")
-  ok = live_copy_server_error("PG::QueryCanceled", "57014") { client.exec_params("COPY copy_slow FROM STDIN", []) }
+  # Check PG_DIAG_CONTEXT for copy_slow_stmt and PG_DIAG_SOURCE_FUNCTION == ProcessInterrupts
+  # to prove the timeout fired inside the trigger after CopyInResponse, not during Parse/Bind.
+  client.exec("SET statement_timeout = 40")
+  ok = false
+  begin
+    client.exec_params("COPY copy_slow FROM STDIN", [])
+  rescue PG::QueryCanceled => error
+    ok = error.class.to_s == "PG::QueryCanceled" &&
+         error.result.error_field(PG::PG_DIAG_SQLSTATE) == "57014" &&
+         error.result.error_field(PG::PG_DIAG_SOURCE_FUNCTION) == "ProcessInterrupts" &&
+         error.result.error_field(PG::PG_DIAG_CONTEXT).to_s.include?("copy_slow_stmt")
+  end
   client.exec("SET statement_timeout = 5000")
   live_copy_check("trigger_timeout_57014_params", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                   live_copy_three_followups(client, PG::PQTRANS_IDLE))

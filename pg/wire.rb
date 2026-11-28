@@ -148,6 +148,16 @@ module PgWire
     "S" + be32(4)
   end
 
+  # CopyFail / CopyDone: abort copy-in or close the client side of copy-both.
+  def self.copy_fail(message)
+    s = message.to_s.b
+    "f" + be32(s.bytesize + 4 + 1) + s + zero
+  end
+
+  def self.copy_done
+    "c" + be32(4)
+  end
+
   def self.terminate
     "X" + be32(4)
   end
@@ -200,9 +210,11 @@ class PgMsg
   end
 
   # Single-char message type: "R", "S", "K", "Z", "T", "D", "C", "E", "N",
-  # "I", and the extended-query replies "1" ParseComplete, "2"
-  # BindComplete, "3" CloseComplete, "t" ParameterDescription, "n"
-  # NoData, "s" PortalSuspended (all bodiless but "t").
+  # "I", the extended-query replies "1" ParseComplete, "2" BindComplete,
+  # "3" CloseComplete, "t" ParameterDescription, "n" NoData,
+  # "s" PortalSuspended (all bodiless but "t"), and the COPY messages
+  # "G" CopyInResponse, "H" CopyOutResponse, "W" CopyBothResponse,
+  # "d" CopyData, "c" CopyDone.
   def kind
     @kind
   end

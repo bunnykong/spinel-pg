@@ -78,6 +78,10 @@ puts "enc_exec_bad " + (bad == 2).to_s
 puts "enc_sync     " + same(PgWire.sync, hex("53 00000004")).to_s
 puts "enc_close_s  " + same(PgWire.close("S", "s1"), hex("43 00000008 53 733100")).to_s
 puts "enc_close_p  " + same(PgWire.close("P", ""), hex("43 00000006 50 00")).to_s
+puts "enc_copyfail " + same(PgWire.copy_fail("bad copy"), hex("66 0000000d 62616420636f7079 00")).to_s
+cf_u8 = "é" * 64
+puts "enc_cf_u8    " + same(PgWire.copy_fail(cf_u8), hex("66 00000085") + cf_u8.b + hex("00")).to_s
+puts "enc_copydone " + same(PgWire.copy_done, hex("63 00000004")).to_s
 
 # --- backend: the extended-query replies, fed byte by byte -------------------
 
@@ -162,3 +166,25 @@ puts "err_message  " + (PgDecode.error_field(body, "M") == "duplicate key value 
 puts "err_detail   " + (PgDecode.error_field(body, "D") == "Key (v)=(1) already exists.").to_s
 puts "err_constr   " + (PgDecode.error_field(body, "n") == "items_v_key").to_s
 puts "err_absent   " + (PgDecode.error_field(body, "H") == "").to_s
+
+# --- COPY responses, data and completion, fed byte by byte --------------------
+
+copy_stream = hex("47 00000009 00 0001 0000") +   # CopyInResponse
+              hex("48 00000009 00 0001 0000") +   # CopyOutResponse
+              hex("57 00000007 00 0000") +        # CopyBothResponse
+              hex("64 00000008 6100620a") +       # CopyData with embedded NUL
+              hex("63 00000004")                  # CopyDone
+cp = PgWireParser.new
+ckinds = ""
+cbodies = [""]
+cbodies.delete_at(0)
+i = 0
+while i < copy_stream.bytesize
+  cp.feed(copy_stream.byteslice(i, 1))
+  while cp.try_next
+    ckinds = ckinds + cp.msg.kind
+    cbodies.push(cp.msg.body)
+  end
+  i = i + 1
+end
+puts "dec_copy     " + (ckinds == "GHWdc" && same(cbodies[3], hex("6100620a")) && cbodies[4].bytesize == 0).to_s

@@ -262,6 +262,10 @@ class PgClientCore
     raise PG::ConnectionBad.new(message, PgErrorResult.new(""))
   end
 
+  def raise_feature_not_supported(message)
+    raise PG::FeatureNotSupported.new(message, PgErrorResult.new(""))
+  end
+
   def raise_error(body)
     PG.raise_server_error(body)
   end
@@ -356,7 +360,7 @@ class PgClientCore
   # result wins — enough for v0.1; ledgered).
   def exec(sql)
     write(PgWire.query(sql))
-    r = read_result
+    r = read_result(false)
     r
   end
 
@@ -365,7 +369,7 @@ class PgClientCore
   # interpolated. nil is SQL NULL; other values go as their to_s.
   def exec_params(sql, params)
     write(PgWire.parse("", sql.to_s) + portal_messages("", params))
-    r = read_result
+    r = read_result(true)
     r
   end
 
@@ -373,13 +377,13 @@ class PgClientCore
   # with exec_prepared (no Parse). The result has no rows.
   def prepare(name, sql)
     write(PgWire.parse(name.to_s, sql.to_s) + PgWire.sync)
-    r = read_result
+    r = read_result(true)
     r
   end
 
   def exec_prepared(name, params)
     write(portal_messages(name.to_s, params))
-    r = read_result
+    r = read_result(true)
     r
   end
 
@@ -387,7 +391,7 @@ class PgClientCore
   # effect as DEALLOCATE).
   def close_prepared(name)
     write(PgWire.close("S", name.to_s) + PgWire.sync)
-    r = read_result
+    r = read_result(true)
     r
   end
 
@@ -403,7 +407,15 @@ class PgClientCore
   # One result, read through ReadyForQuery. An ErrorResponse raises only
   # once ReadyForQuery is in, so the next call starts on a message
   # boundary; one that ends the session raises at once.
-  def read_result
+  #
+  # COPY sub-protocols are refused without breaking the session:
+  # - CopyInResponse ('G'): send CopyFail (+ Sync on extended queries,
+  #   because PostgreSQL ignores the pipelined Sync during copy-in and
+  #   then skips to a fresh Sync after CopyFail's ErrorResponse).
+  # - CopyOutResponse ('H'): discard CopyData ('d') through CopyDone ('c').
+  # - CopyBothResponse ('W'): send CopyDone ('c') — walsender treats
+  #   CopyFail as FATAL 08P01 — and discard CopyData through CopyDone.
+  def read_result(extended)
     fields = [""]
     fields.delete_at(0)
     types = [0]
@@ -414,6 +426,7 @@ class PgClientCore
     nulls.delete_at(0)
     tag = ""
     err_body = ""
+    copy_err = ""
     failed = false
     complete = false
     while true
@@ -456,6 +469,26 @@ class PgClientCore
         complete = true
       elsif m.kind == "I"
         complete = true
+      elsif m.kind == "G"
+        if copy_err == ""
+          copy_err = "pg: COPY FROM STDIN is not supported"
+        end
+        reply = PgWire.copy_fail("COPY FROM STDIN is not supported")
+        if extended
+          reply = reply + PgWire.sync
+        end
+        write(reply)
+      elsif m.kind == "H"
+        if copy_err == ""
+          copy_err = "pg: COPY TO STDOUT is not supported"
+        end
+      elsif m.kind == "W"
+        if copy_err == ""
+          copy_err = "pg: COPY BOTH is not supported"
+        end
+        write(PgWire.copy_done)
+      elsif m.kind == "d" || m.kind == "c"
+        # CopyData / CopyDone: discard while draining an unsupported COPY.
       elsif m.kind == "E"
         err_body = m.body
         failed = true
@@ -465,6 +498,9 @@ class PgClientCore
         end
       elsif m.kind == "Z"
         track_status(m.body)
+        if copy_err != ""
+          raise_feature_not_supported(copy_err)
+        end
         if failed
           raise_error(err_body)
         end

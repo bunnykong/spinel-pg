@@ -112,8 +112,10 @@ Server errors no longer match a legacy `rescue RuntimeError`; change those
 handlers to `rescue PG::Error` (or `StandardError` for a general handler).
 An earlier `rescue RuntimeError` will not intercept a later `rescue PG::Error`.
 Bare rescues still catch server errors. A lost connection raises
-`PG::ConnectionBad`; local validation failures retain their existing
-exceptions.
+`PG::ConnectionBad`, and unsupported COPY commands raise
+`PG::FeatureNotSupported` (with an empty `PgErrorResult`) after draining
+through ReadyForQuery so the connection stays usable; local validation
+failures retain their existing exceptions.
 
 This supplies shared SQLSTATE mapping, not a drop-in Rails adapter. Rails'
 cached-plan check can use `result_error_field` with SQLSTATE `0A000` and
@@ -159,7 +161,8 @@ spin test    # wire, scram + client lanes also run under CRuby and must match
 ```
 
 The live lanes (`live_test`, `live_scram_test`, `live_extended_test`,
-`live_errors_test`, `live_overlap_test`, `live_cmd_tuples_test`)
+`live_errors_test`, `live_copy_test`, `live_overlap_test`,
+`live_cmd_tuples_test`)
 initdb throwaway instances on private ports and tear them down; they need
 `initdb`/`pg_ctl`/`postgres` on PATH (brew:
 `/opt/homebrew/opt/postgresql@17/bin`). Snapshots committed.
@@ -186,7 +189,8 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
   diagnostic results expose fields, not the full `PG::Result` API. Messages
   keep the client's existing format, and local errors remain untyped.
 - **MD5 auth**, **TLS/sslmode** (sp_net TLS = matz/spinel#1054),
-  **COPY** (`FROM STDIN` hangs), **LISTEN/NOTIFY**,
+  **COPY** (refused with `PG::FeatureNotSupported` without breaking the
+  session), **LISTEN/NOTIFY**,
   **portals/cursors**, **binary format results**, **connection
   pooling**.
 - Multi-statement `exec` strings: last result wins.

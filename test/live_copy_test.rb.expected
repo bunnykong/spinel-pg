@@ -1,0 +1,27 @@
+exec_copy_out true
+exec_copy_in true
+params_copy_out true
+params_copy_in true
+prepared_copy_out true
+prepared_copy_in true
+tx_exec_copy_out true
+tx_params_copy_out true
+tx_prepared_copy_out true
+tx_copy_out_commit true
+tx_exec_copy_in true
+tx_exec_copy_in_recover true
+tx_params_copy_in true
+tx_params_copy_in_recover true
+tx_prepared_copy_in true
+tx_prepared_copy_in_recover true
+tx_savepoint_copy_in true
+tx_savepoint_recover true
+large_copy_out true
+binary_copy_out true
+empty_copy_out true
+mid_error_copy_out true
+mid_error_recover true
+batch_copy_out true
+batch_copy_in true
+table_unchanged true
+done

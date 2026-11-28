@@ -177,6 +177,14 @@ class PgMsg
   def body
     @body
   end
+
+  def inspect
+    base = to_s
+    if base.end_with?(">")
+      return base.byteslice(0, base.bytesize - 1) + " kind=" + @kind.inspect + " bytes=" + @body.bytesize.to_s + ">"
+    end
+    base
+  end
 end
 
 # Incremental backend-message parser. feed() raw socket bytes;
@@ -186,6 +194,14 @@ class PgWireParser
     @buf = ""
     @pos = 0
     @msg = PgMsg.new("", "")
+  end
+
+  def inspect
+    base = to_s
+    if base.end_with?(">")
+      return base.byteslice(0, base.bytesize - 1) + " buffered=" + buffered_bytes.to_s + ">"
+    end
+    base
   end
 
   def feed(data)

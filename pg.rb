@@ -17,7 +17,7 @@ module PG
   def self.connect(host, port, database, user, password)
     t = PgTransport.new(host, port)
     nonce = PgRand.sp_crypto_random_b64url(18)
-    c = PgClientCore.new(t, user, database, password, nonce)
+    c = PgClientCore.new(t, user, database, password, nonce, host, port)
     c.connect!
     c
   end

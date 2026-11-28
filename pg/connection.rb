@@ -6,6 +6,8 @@ require "pg/errors"
 
 class PgTransport
   def initialize(host, port)
+    @host = host
+    @port = port
     if host.start_with?("/")
       path = host + "/.s.PGSQL." + port.to_s
       @fd = PgSock.sp_net_unix_connect(path)
@@ -20,6 +22,14 @@ class PgTransport
 
   def fd
     @fd
+  end
+
+  def inspect
+    base = to_s
+    if base.end_with?(">")
+      return base.byteslice(0, base.bytesize - 1) + " host=" + @host + " port=" + @port.to_s + " fd=" + @fd.to_s + ">"
+    end
+    base
   end
 
   def write(data)

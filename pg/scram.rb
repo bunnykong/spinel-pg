@@ -251,6 +251,10 @@ class PgScram
     @error = ""
   end
 
+  def inspect
+    to_s
+  end
+
   def error
     @error
   end
@@ -266,7 +270,7 @@ class PgScram
     salt_b64 = PgScram.attr_of(server_first, "s")
     iters_s = PgScram.attr_of(server_first, "i")
     if snonce.bytesize == 0 || salt_b64.bytesize == 0 || iters_s.bytesize == 0
-      @error = "scram: malformed server-first: " + server_first
+      @error = "scram: malformed server-first"
       return ""
     end
     if snonce.byteslice(0, @cnonce.bytesize) != @cnonce

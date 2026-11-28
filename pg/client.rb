@@ -76,16 +76,55 @@ class PgResult
 end
 
 class PgClientCore
-  def initialize(transport, user, database, password, scram_nonce)
+  def initialize(transport, user, database, password, scram_nonce, host = "", port = 0)
     @t = transport
     @user = user
     @database = database
     @password = password
     @nonce = scram_nonce
+    @host = host.to_s
+    @port = port.to_i
     @parser = PgWireParser.new
     @ready = false
     @status = PG::PQTRANS_UNKNOWN
     @lost = false
+  end
+
+  def inspect
+    base = to_s
+    suffix = ""
+    if base.end_with?(">")
+      base = base.byteslice(0, base.bytesize - 1)
+      suffix = ">"
+    end
+    if @lost
+      return base + " finished" + suffix
+    end
+    out = base
+    if @host.bytesize > 0
+      out = out + " host=" + @host
+    end
+    if @port > 0
+      out = out + " port=" + @port.to_s
+    end
+    if @user.bytesize > 0
+      out = out + " user=" + @user
+    end
+    if @database.bytesize > 0
+      out = out + " dbname=" + @database
+    end
+    if @status != PG::PQTRANS_IDLE
+      if @status == PG::PQTRANS_ACTIVE
+        out = out + " transaction_status=PQTRANS_ACTIVE"
+      elsif @status == PG::PQTRANS_INTRANS
+        out = out + " transaction_status=PQTRANS_INTRANS"
+      elsif @status == PG::PQTRANS_INERROR
+        out = out + " transaction_status=PQTRANS_INERROR"
+      else
+        out = out + " transaction_status=PQTRANS_UNKNOWN"
+      end
+    end
+    out + suffix
   end
 
   def ready?

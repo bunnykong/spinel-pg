@@ -60,6 +60,69 @@ class PgResult
     @tag
   end
 
+  # The pg gem spells cmd_tag as cmd_status (PQcmdStatus).
+  def cmd_status
+    cmd_tag
+  end
+
+  # Affected-row count as an Integer, matching the pg gem (libpq 18's
+  # PQcmdTuples parsed with base-10 strtol).
+  def cmd_tuples
+    tag = @tag
+    n = tag.bytesize
+    p = -1
+    if n > 7
+      head7 = tag.byteslice(0, 7)
+      if head7 == "INSERT "
+        p = 7
+        while p < n && tag.getbyte(p) != 32 && tag.getbyte(p) != 0
+          p = p + 1
+        end
+        if p >= n || tag.getbyte(p) != 32
+          return 0
+        end
+        p = p + 1
+      elsif head7 == "SELECT " || head7 == "DELETE " || head7 == "UPDATE "
+        p = 7
+      end
+    end
+    if p < 0 && n > 6
+      head6 = tag.byteslice(0, 6)
+      if head6 == "FETCH " || head6 == "MERGE "
+        p = 6
+      end
+    end
+    if p < 0 && n > 5
+      head5 = tag.byteslice(0, 5)
+      if head5 == "MOVE " || head5 == "COPY "
+        p = 5
+      end
+    end
+    if p < 0 || p >= n
+      return 0
+    end
+    count = 0
+    overflow = false
+    i = p
+    while i < n
+      b = tag.getbyte(i)
+      if b < 48 || b > 57
+        return 0
+      end
+      if !overflow
+        d = b - 48
+        if count > 922337203685477580 || (count == 922337203685477580 && d > 7)
+          count = 9223372036854775807
+          overflow = true
+        else
+          count = count * 10 + d
+        end
+      end
+      i = i + 1
+    end
+    count
+  end
+
   def getvalue(row, col)
     if row < 0 || row >= ntuples
       raise ArgumentError, "invalid tuple number " + row.to_s

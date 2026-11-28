@@ -409,9 +409,13 @@ class PgClientCore
   # boundary; one that ends the session raises at once.
   #
   # COPY sub-protocols are refused without breaking the session:
-  # - CopyInResponse ('G'): send CopyFail (+ Sync on extended queries,
-  #   because PostgreSQL ignores the pipelined Sync during copy-in and
-  #   then skips to a fresh Sync after CopyFail's ErrorResponse).
+  # - CopyInResponse ('G'): send CopyFail; on extended queries also send
+  #   Sync + Close("P", "") + Sync and drain through CloseComplete ('3')
+  #   and its ReadyForQuery. PostgreSQL ignores the pipelined Sync during
+  #   copy-in (needing a recovery Sync after CopyFail), yet an early
+  #   failure such as a BEFORE INSERT statement trigger fails before
+  #   consuming that Sync (emitting two ReadyForQuery frames). Waiting
+  #   for the CloseComplete sentinel aligns both paths unambiguously.
   # - CopyOutResponse ('H'): discard CopyData ('d') through CopyDone ('c').
   # - CopyBothResponse ('W'): send CopyDone ('c') — walsender treats
   #   CopyFail as FATAL 08P01 — and discard CopyData through CopyDone.
@@ -427,6 +431,7 @@ class PgClientCore
     tag = ""
     err_body = ""
     copy_err = ""
+    wait_close = 0
     failed = false
     complete = false
     while true
@@ -475,9 +480,16 @@ class PgClientCore
         end
         reply = PgWire.copy_fail("COPY FROM STDIN is not supported")
         if extended
-          reply = reply + PgWire.sync
+          reply = reply + PgWire.sync + PgWire.close("P", "") + PgWire.sync
         end
         write(reply)
+        if extended
+          wait_close = wait_close + 1
+        end
+      elsif m.kind == "3"
+        if wait_close > 0
+          wait_close = wait_close - 1
+        end
       elsif m.kind == "H"
         if copy_err == ""
           copy_err = "pg: COPY TO STDOUT is not supported"
@@ -498,17 +510,19 @@ class PgClientCore
         end
       elsif m.kind == "Z"
         track_status(m.body)
-        if copy_err != ""
-          raise_feature_not_supported(copy_err)
+        if wait_close == 0
+          if copy_err != ""
+            raise_feature_not_supported(copy_err)
+          end
+          if failed
+            raise_error(err_body)
+          end
+          return PgResult.new(fields, values, nulls, tag, types)
         end
-        if failed
-          raise_error(err_body)
-        end
-        return PgResult.new(fields, values, nulls, tag, types)
       end
       # "N" notices / "S" parameter changes / "A" notifications: ignored.
-      # So are replies with no result data: "1" ParseComplete, "2" BindComplete, "3"
-      # CloseComplete, "n" NoData.
+      # So are replies with no result data: "1" ParseComplete, "2" BindComplete,
+      # "n" NoData (and "3" CloseComplete when not awaiting a COPY sync sentinel).
     end
   end
 end

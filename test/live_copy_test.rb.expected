@@ -4,6 +4,18 @@ params_copy_out true
 params_copy_in true
 prepared_copy_out true
 prepared_copy_in true
+trigger_exec_copy_in true
+trigger_params_copy_in true
+trigger_prepared_copy_in true
+trigger_binary_params_copy_in true
+trigger_spoof_57014_params true
+trigger_slow_params_copy_in true
+tx_trigger_exec_copy_in true
+tx_trigger_params_copy_in true
+tx_trigger_prepared_copy_in true
+tx_trigger_savepoint true
+tx_trigger_savepoint_commit true
+trigger_prepared_closed true
 tx_exec_copy_out true
 tx_params_copy_out true
 tx_prepared_copy_out true
@@ -21,6 +33,7 @@ binary_copy_out true
 empty_copy_out true
 mid_error_copy_out true
 mid_error_recover true
+mid_error_params_copy_out true
 batch_copy_out true
 batch_copy_in true
 table_unchanged true

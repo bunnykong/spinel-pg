@@ -166,7 +166,8 @@ module PgWire
     if s.bytesize == 0
       return ""
     end
-    if s.encoding.to_s == "UTF-8"
+    # A UTF-8 label alone doesn't make the bytes valid: invalid ones take the escaping path below.
+    if s.encoding.to_s == "UTF-8" && s.valid_encoding?
       return s
     end
     copy = s.byteslice(0, s.bytesize).force_encoding("UTF-8")

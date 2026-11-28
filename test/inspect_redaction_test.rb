@@ -508,6 +508,14 @@ redact_check("mixed_invalid_bin_utf8",
              redact_obj_clean?(c_raw, SECRETS) &&
              c_raw.inspect.include?(" user=\\xFF\\xFE dbname=dß"))
 
+# The same invalid bytes labeled UTF-8 are escaped too, not returned as they are.
+raw_utf8 = "\xff\xfe".b.force_encoding("UTF-8").freeze
+c_raw8 = PgClientCore.new(t, raw_utf8, "dß", PW_MARKER, NONCE_MARKER)
+redact_check("mixed_invalid_utf8_label",
+             redact_obj_clean?(c_raw8, SECRETS) &&
+             c_raw8.inspect.include?(" user=\\xFF\\xFE dbname=dß") &&
+             c_raw8.inspect.valid_encoding?)
+
 c_frozen = PgClientCore.new(t, "alice", "appdb", PW_MARKER, NONCE_MARKER, "127.0.0.1", 5432)
 c_frozen.freeze
 redact_check("frozen_client", redact_obj_clean?(c_frozen, SECRETS))

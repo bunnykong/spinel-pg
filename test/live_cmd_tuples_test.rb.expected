@@ -1,0 +1,105 @@
+exec:create_table | CREATE TABLE | 0
+exec:insert_2 | INSERT 0 2 | 2
+exec:insert_0 | INSERT 0 0 | 0
+exec:insert_returning | INSERT 0 1 | 1
+exec:update_2 | UPDATE 2 | 2
+exec:update_0 | UPDATE 0 | 0
+exec:update_returning | UPDATE 1 | 1
+exec:delete_1 | DELETE 1 | 1
+exec:delete_0 | DELETE 0 | 0
+exec:delete_returning | DELETE 1 | 1
+exec:merge_2 | MERGE 2 | 2
+exec:merge_0 | MERGE 0 | 0
+exec:merge_returning | MERGE 2 | 2
+exec:select_3 | SELECT 3 | 3
+exec:select_0 | SELECT 0 | 0
+exec:create_table_as | SELECT 3 | 3
+exec:alter_table | ALTER TABLE | 0
+exec:truncate_table | TRUNCATE TABLE | 0
+exec:drop_table | DROP TABLE | 0
+exec:begin | BEGIN | 0
+exec:declare | DECLARE CURSOR | 0
+exec:move_1 | MOVE 1 | 1
+exec:fetch_2 | FETCH 2 | 2
+exec:fetch_partial | FETCH 1 | 1
+exec:fetch_eof | FETCH 0 | 0
+exec:move_eof | MOVE 0 | 0
+exec:close_cursor | CLOSE CURSOR | 0
+exec:commit | COMMIT | 0
+exec:copy_to | COPY 4 | 4
+exec:copy_from | COPY 4 | 4
+exec:copy_0 | COPY 0 | 0
+exec:empty |  | 0
+exec:whitespace |  | 0
+exec:comment |  | 0
+exec:semicolon |  | 0
+multi:insert_update | UPDATE 2 | 2
+multi:update_select | SELECT 3 | 3
+multi:select_delete | DELETE 1 | 1
+multi:select_merge | MERGE 1 | 1
+multi:begin_select_commit | COMMIT | 0
+multi:insert_ddl | CREATE TABLE | 0
+multi:select_trailing_semi | SELECT 2 | 2
+multi:begin_insert_rollback | ROLLBACK | 0
+params:insert_2 | INSERT 0 2 | 2
+params:insert_0 | INSERT 0 0 | 0
+params:insert_returning | INSERT 0 1 | 1
+params:update_2 | UPDATE 2 | 2
+params:update_0 | UPDATE 0 | 0
+params:delete_3 | DELETE 3 | 3
+params:delete_0 | DELETE 0 | 0
+params:merge_2 | MERGE 2 | 2
+params:merge_0 | MERGE 0 | 0
+params:select_3 | SELECT 3 | 3
+params:select_0 | SELECT 0 | 0
+params:begin | BEGIN | 0
+params:declare | DECLARE CURSOR | 0
+params:move_1 | MOVE 1 | 1
+params:fetch_2 | FETCH 2 | 2
+params:fetch_partial | FETCH 1 | 1
+params:fetch_0 | FETCH 0 | 0
+params:move_0 | MOVE 0 | 0
+params:close_cursor | CLOSE CURSOR | 0
+params:commit | COMMIT | 0
+params:copy_to | COPY 5 | 5
+params:copy_from | COPY 5 | 5
+params:copy_0 | COPY 0 | 0
+params:ddl_create | CREATE TABLE | 0
+params:ddl_alter | ALTER TABLE | 0
+params:ddl_drop | DROP TABLE | 0
+params:ddl_ctas | SELECT 3 | 3
+params:empty |  | 0
+params:whitespace |  | 0
+params:comment |  | 0
+prep:prepare |  | 0
+prep:insert_1 | INSERT 0 1 | 1
+prep:insert_0 | INSERT 0 0 | 0
+prep:insert_returning | INSERT 0 1 | 1
+prep:update_2 | UPDATE 2 | 2
+prep:update_0 | UPDATE 0 | 0
+prep:delete_2 | DELETE 2 | 2
+prep:delete_0 | DELETE 0 | 0
+prep:merge_1 | MERGE 1 | 1
+prep:merge_0 | MERGE 0 | 0
+prep:select_3 | SELECT 3 | 3
+prep:select_0 | SELECT 0 | 0
+prep:begin | BEGIN | 0
+prep:declare | DECLARE CURSOR | 0
+prep:move_1 | MOVE 1 | 1
+prep:fetch_2 | FETCH 2 | 2
+prep:fetch_partial | FETCH 1 | 1
+prep:fetch_0 | FETCH 0 | 0
+prep:move_0 | MOVE 0 | 0
+prep:close_cursor | CLOSE CURSOR | 0
+prep:commit | COMMIT | 0
+prep:copy_to | COPY 5 | 5
+prep:copy_from | COPY 5 | 5
+prep:copy_0 | COPY 0 | 0
+prep:ddl_create | CREATE TABLE | 0
+prep:ddl_alter | ALTER TABLE | 0
+prep:ddl_drop | DROP TABLE | 0
+prep:ddl_ctas | SELECT 3 | 3
+prep:empty |  | 0
+prep:deallocate | DEALLOCATE | 0
+prep:close_prepared |  | 0
+done

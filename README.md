@@ -17,6 +17,8 @@ r.fields           # => ["id", "name"]
 r.ftype(1)         # => 25       (PostgreSQL text type OID)
 r.getvalue(0, 1)   # => "alice"    (nil for NULL)
 r.cmd_tag          # => "SELECT 2"
+r.cmd_status       # => "SELECT 2" (pg-gem alias)
+r.cmd_tuples       # => 2
 
 # parameters travel apart from the SQL ($1, $2, ...); nil is NULL
 r = conn.exec_params("SELECT name FROM accounts WHERE id = $1", ["1"])
@@ -40,6 +42,16 @@ the pg gem. The gem's index coercion (for example, Float or `to_int`) and
 exception behavior for nil or integers outside that range are not mirrored.
 Values still arrive as text or nil: interpreting the OID and converting
 values belongs to the caller.
+
+`cmd_status` is an alias spelling for `cmd_tag` (matching `PQcmdStatus`
+and the pg gem; `""` for empty queries, `prepare`, and `close_prepared`).
+`cmd_tuples` returns the affected-row count as an Integer, matching the
+pg gem over libpq 18's `PQcmdTuples`: it parses the count from `INSERT`,
+`SELECT` (including `CREATE TABLE AS`), `DELETE`, `UPDATE`, `FETCH`,
+`MERGE`, `MOVE`, and `COPY` tags, and returns `0` for DDL, transaction
+commands, empty queries, and any other or malformed tag. Counts above
+signed 64-bit `LONG_MAX` clamp to `9223372036854775807`, matching 64-bit
+pg's `strtol`.
 
 ## Server errors
 
@@ -147,10 +159,15 @@ spin test    # wire, scram + client lanes also run under CRuby and must match
 ```
 
 The live lanes (`live_test`, `live_scram_test`, `live_extended_test`,
-`live_errors_test`, `live_overlap_test`)
+`live_errors_test`, `live_overlap_test`, `live_cmd_tuples_test`)
 initdb throwaway instances on private ports and tear them down; they need
 `initdb`/`pg_ctl`/`postgres` on PATH (brew:
 `/opt/homebrew/opt/postgresql@17/bin`). Snapshots committed.
+
+The command-status and tuple-count cases in `test/support/cmd_tuples_cases.rb`
+also run through the pg gem: require that file and call
+`run_live_cmd_tuples(connection, copy_path, false)` against a disposable
+UTF8/C-locale database for direct comparison with `live_cmd_tuples_test.rb`.
 
 The structured-error cases in `test/support/error_cases.rb` also run through
 the pg gem: require that file and call `run_live_errors(connection, true)`

@@ -146,12 +146,20 @@ def run_live_copy(client)
   live_copy_check("trigger_binary_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                    live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and message: sync boundary
-  # still stays aligned without relying on error content.
+  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and message: PostgreSQL's
+  # routine field ('R' = exec_stmt_raise, not CopyGetData) preserves PG::QueryCanceled
+  # while the Close recovery sentinel keeps follow-up queries aligned.
   client.exec("CREATE TEMP TABLE copy_spoof (v text)")
   client.exec("CREATE FUNCTION pg_temp.copy_spoof_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'COPY from stdin failed: COPY FROM STDIN is not supported' USING ERRCODE = '57014'; END; $$")
   client.exec("CREATE TRIGGER tr_copy_spoof BEFORE INSERT ON copy_spoof FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_spoof_stmt()")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_params("COPY copy_spoof FROM STDIN", []) }
+  ok = false
+  begin
+    client.exec_params("COPY copy_spoof FROM STDIN", [])
+  rescue PG::QueryCanceled => error
+    ok = error.class.to_s == "PG::QueryCanceled" &&
+         error.result.error_field(PG::PG_DIAG_SQLSTATE) == "57014" &&
+         error.result.error_field(PG::PG_DIAG_SOURCE_FUNCTION) == "exec_stmt_raise"
+  end
   live_copy_check("trigger_spoof_57014_params", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                 live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
@@ -207,9 +215,18 @@ def run_live_copy(client)
   client.exec("COMMIT")
   live_copy_check("tx_trigger_savepoint_commit", client.transaction_status == PG::PQTRANS_IDLE)
 
-  # Close("P", "") closed only the unnamed portal; the named prepared statement remains valid.
+  # Close("P", "") closed only the unnamed portal: execute live_copy_trig before
+  # closing to prove it survived, close it, then confirm re-executing raises 26000.
+  still_there = live_copy_server_error("PG::ServerError", "P0001") do
+    client.exec_prepared("live_copy_trig", [])
+  end
   client.close_prepared("live_copy_trig")
-  live_copy_check("trigger_prepared_closed", client.transaction_status == PG::PQTRANS_IDLE)
+  gone = live_copy_server_error("PG::InvalidSqlStatementName", "26000") do
+    client.exec_prepared("live_copy_trig", [])
+  end
+  live_copy_check("trigger_prepared_closed", still_there && gone &&
+                                             client.transaction_status == PG::PQTRANS_IDLE &&
+                                             live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   # COPY TO STDOUT inside a transaction drains cleanly and keeps the transaction open.
   client.exec("BEGIN")

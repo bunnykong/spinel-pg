@@ -137,16 +137,18 @@ ReadyForQuery; non-localized severity (`V`) decides, with `S` as the fallback.
 Once the connection is lost, `ready?` is false and later calls raise
 `PG::ConnectionBad` without writing.
 
-Unsupported `COPY` commands drain through ReadyForQuery and raise
+Unsupported client-streaming `COPY` commands (`COPY ... FROM STDIN` and
+`COPY ... TO STDOUT`) drain through ReadyForQuery and raise
 `PG::FeatureNotSupported` (with an empty `PgErrorResult`), unless a real
 server error arrives instead (which raises its SQLSTATE class). Because
 protocol v3 cannot abort `COPY ... TO STDOUT` from the client, it runs on
-the server before the client discards its stream: any side effects and
-surrounding statements commit (for example `INSERT ...; COPY t TO STDOUT`,
-`COPY t TO STDOUT; INSERT ...`, or `COPY t TO STDOUT; COMMIT`), and an open
-transaction stays `PG::PQTRANS_INTRANS`. `COPY ... FROM STDIN` is aborted
-by `CopyFail`, so an open transaction goes to `PG::PQTRANS_INERROR` (for
-example `BEGIN; COPY t FROM STDIN`).
+the server before the client discards its stream: raising the exception
+does not undo work that already ran, and normal transaction rules decide
+whether it commits (for example `INSERT ...; COPY t TO STDOUT`,
+`COPY t TO STDOUT; INSERT ...`, or `COPY t TO STDOUT; COMMIT`), while an
+open transaction stays `PG::PQTRANS_INTRANS` and can still be rolled back.
+`COPY ... FROM STDIN` is aborted by `CopyFail`, so an open transaction goes
+to `PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
 
 ## Auth: trust, cleartext, SCRAM-SHA-256
 
@@ -200,8 +202,9 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
   diagnostic results expose fields, not the full `PG::Result` API. Messages
   keep the client's existing format, and local errors remain untyped.
 - **MD5 auth**, **TLS/sslmode** (sp_net TLS = matz/spinel#1054),
-  **COPY** (refused with `PG::FeatureNotSupported` without breaking the
-  session), **LISTEN/NOTIFY**,
+  **client-streaming COPY** (`COPY ... FROM STDIN` and `COPY ... TO STDOUT`
+  are refused with `PG::FeatureNotSupported` without breaking the session;
+  server-side file `COPY` is not refused), **LISTEN/NOTIFY**,
   **portals/cursors**, **binary format results**, **connection
   pooling**.
 - Multi-statement `exec` strings: last result wins.

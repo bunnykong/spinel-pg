@@ -280,15 +280,21 @@ class PgClientCore
     sev == "FATAL" || sev == "PANIC"
   end
 
-  # True when an ErrorResponse is PostgreSQL's reply to our own CopyFail
-  # (SQLSTATE 57014 carrying our payload, even under localized lc_messages).
+  # True when an ErrorResponse is PostgreSQL's reply to our own CopyFail:
+  # SQLSTATE 57014 carrying our payload, and when the server supplies the
+  # source routine ('R'), emitted by CopyGetData (distinguishing it from a
+  # trigger raising 57014 with the same message).
   def copy_fail_error?(body)
     code = PgDecode.error_field(body, "C")
     if code != "57014"
       return false
     end
     msg = PgDecode.error_field(body, "M")
-    msg.include?("COPY FROM STDIN is not supported")
+    if !msg.include?("COPY FROM STDIN is not supported")
+      return false
+    end
+    routine = PgDecode.error_field(body, "R")
+    routine == "" || routine == "CopyGetData"
   end
 
   def track_status(body)
@@ -421,17 +427,18 @@ class PgClientCore
   #
   # COPY sub-protocols are refused without breaking the session:
   # - CopyInResponse ('G'): send CopyFail; on extended queries also send
-  #   Sync + Close("P", "") + Sync and drain through CloseComplete ('3')
+  #   Sync + Close("P", "") + Sync and drain through the Close reply
+  #   (CloseComplete '3' or an ErrorResponse after the first ReadyForQuery)
   #   and its ReadyForQuery. PostgreSQL ignores the pipelined Sync during
   #   copy-in (needing a recovery Sync after CopyFail), yet an early
   #   failure such as COPY FREEZE or a BEFORE INSERT statement trigger
   #   fails before consuming that Sync (emitting two ReadyForQuery frames).
-  #   Waiting for CloseComplete aligns both paths unambiguously.
+  #   Waiting for the recovery Close reply aligns both paths unambiguously.
   # - CopyOutResponse ('H'): discard CopyData ('d') through CopyDone ('c').
   # - CopyBothResponse ('W'): send CopyDone ('c') — walsender treats
   #   CopyFail as FATAL 08P01 — and discard CopyData through CopyDone.
-  # Any real server error (other than PostgreSQL's 57014 reply to our own
-  # CopyFail) is raised with its SQLSTATE class rather than masked.
+  # Any real server error (other than PostgreSQL's 57014 CopyGetData reply
+  # to our own CopyFail) is raised with its SQLSTATE class rather than masked.
   def read_result(extended = false)
     fields = [""]
     fields.delete_at(0)
@@ -445,7 +452,9 @@ class PgClientCore
     err_body = ""
     copy_err = ""
     sent_copy_fail = false
-    wait_close = 0
+    # Extended COPY-IN recovery Close tracking:
+    # 0 = inactive, 1 = waiting for first Z after G, 2 = waiting for Close reply ('3' or 'E').
+    close_state = 0
     failed = false
     complete = false
     while true
@@ -499,11 +508,11 @@ class PgClientCore
         write(reply)
         sent_copy_fail = true
         if extended
-          wait_close = wait_close + 1
+          close_state = 1
         end
       elsif m.kind == "3"
-        if wait_close > 0
-          wait_close = wait_close - 1
+        if close_state == 2
+          close_state = 0
         end
       elsif m.kind == "H"
         if copy_err == ""
@@ -517,15 +526,23 @@ class PgClientCore
       elsif m.kind == "d" || m.kind == "c"
         # CopyData / CopyDone: discard while draining an unsupported COPY.
       elsif m.kind == "E"
-        err_body = m.body
-        failed = true
         if session_ending?(m.body)
           lost!
           raise_error(m.body)
         end
+        if close_state == 2
+          # ErrorResponse answering our recovery Close; keep the CopyFail/query
+          # error in err_body separate and finish at the following ReadyForQuery.
+          close_state = 0
+        else
+          err_body = m.body
+          failed = true
+        end
       elsif m.kind == "Z"
         track_status(m.body)
-        if wait_close == 0
+        if close_state == 1
+          close_state = 2
+        elsif close_state == 0
           if failed
             is_copy_fail = false
             if sent_copy_fail

@@ -25,6 +25,8 @@ begin
   client = PG.connect("127.0.0.1", 16455, "postgres", "spinel_test", "")
   run_live_copy(client)
   client.close
+  log = CopyShell.sp_net_shell_capture("grep -c 'COPY from stdin failed: COPY FROM STDIN is not supported' " + DIR + "/log", 64)
+  live_copy_check("server_log_copy_fail", log.to_s.strip.to_i >= 7)
 ensure
   down = CopyShell.sp_net_shell_capture(STOP, 32)
   raise "live: teardown failed" unless down.to_s.include?("copy-stopped")

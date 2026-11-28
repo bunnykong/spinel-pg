@@ -4,12 +4,17 @@ params_copy_out true
 params_copy_in true
 prepared_copy_out true
 prepared_copy_in true
+freeze_exec_55000 true
+freeze_params_55000 true
+freeze_params_twice true
+tx_freeze_params_55000 true
 trigger_exec_copy_in true
 trigger_params_copy_in true
 trigger_prepared_copy_in true
 trigger_binary_params_copy_in true
 trigger_spoof_57014_params true
 trigger_slow_params_copy_in true
+trigger_timeout_57014_params true
 tx_trigger_exec_copy_in true
 tx_trigger_params_copy_in true
 tx_trigger_prepared_copy_in true
@@ -34,7 +39,10 @@ empty_copy_out true
 mid_error_copy_out true
 mid_error_recover true
 mid_error_params_copy_out true
+batch_copy_out_error true
+tx_batch_copy_out_error true
 batch_copy_out true
 batch_copy_in true
 table_unchanged true
+server_log_copy_fail true
 done

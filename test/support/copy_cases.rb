@@ -20,6 +20,20 @@ def live_copy_refused(expected_msg)
   caught
 end
 
+def live_copy_server_error(expected_class, expected_state)
+  caught = false
+  begin
+    yield
+  rescue RuntimeError
+    return false
+  rescue PG::Error => error
+    caught = error.class.to_s == expected_class &&
+             error.is_a?(PG::ServerError) &&
+             error.result.error_field(PG::PG_DIAG_SQLSTATE) == expected_state
+  end
+  caught
+end
+
 def live_copy_three_followups(client, expected_status)
   r1 = client.exec("SELECT 101")
   s1 = client.transaction_status
@@ -35,7 +49,9 @@ end
 def run_live_copy(client)
   client.exec("CREATE TEMP TABLE copy_items (id integer, label text)")
   client.exec("INSERT INTO copy_items VALUES (1, 'alpha'), (2, 'beta')")
-  client.exec("SET statement_timeout = 400")
+  # Generous timeout so loaded runners don't trip it; a real timeout would raise
+  # PG::QueryCanceled rather than PG::FeatureNotSupported anyway.
+  client.exec("SET statement_timeout = 5000")
 
   # Simple query: COPY TO STDOUT and COPY FROM STDIN both refuse and stay usable.
   ok = live_copy_refused("pg: COPY TO STDOUT is not supported") { client.exec("COPY copy_items TO STDOUT") }
@@ -66,35 +82,72 @@ def run_live_copy(client)
   live_copy_check("prepared_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                       live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
+  # COPY FROM STDIN WITH (FREEZE) on a table not created/truncated in the current
+  # subtransaction: PostgreSQL sends 'G' then raises 55000 before reading the
+  # pipelined Sync. Surface the real server error and stay synchronized.
+  ok = live_copy_server_error("PG::ObjectNotInPrerequisiteState", "55000") do
+    client.exec("COPY copy_items FROM STDIN WITH (FREEZE)")
+  end
+  live_copy_check("freeze_exec_55000", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
+                                       live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
+  ok = live_copy_server_error("PG::ObjectNotInPrerequisiteState", "55000") do
+    client.exec_params("COPY copy_items FROM STDIN WITH (FREEZE)", [])
+  end
+  live_copy_check("freeze_params_55000", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
+                                         live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
+  # Two consecutive extended COPY FREEZE calls must both raise 55000 (no stale Z).
+  ok1 = live_copy_server_error("PG::ObjectNotInPrerequisiteState", "55000") do
+    client.exec_params("COPY copy_items FROM STDIN WITH (FREEZE)", [])
+  end
+  ok2 = live_copy_server_error("PG::ObjectNotInPrerequisiteState", "55000") do
+    client.exec_params("COPY copy_items FROM STDIN WITH (FREEZE)", [])
+  end
+  live_copy_check("freeze_params_twice", ok1 && ok2 && client.transaction_status == PG::PQTRANS_IDLE &&
+                                         live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
+  client.exec("BEGIN")
+  ok = live_copy_server_error("PG::ObjectNotInPrerequisiteState", "55000") do
+    client.exec_params("COPY copy_items FROM STDIN WITH (FREEZE)", [])
+  end
+  st_after = client.transaction_status
+  rb = client.exec("ROLLBACK")
+  live_copy_check("tx_freeze_params_55000", ok && st_after == PG::PQTRANS_INERROR &&
+                                            rb.cmd_tag == "ROLLBACK" &&
+                                            client.transaction_status == PG::PQTRANS_IDLE &&
+                                            live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
   # Failing BEFORE INSERT FOR EACH STATEMENT trigger: PostgreSQL sends
-  # CopyInResponse ('G') and fails before reading the pipelined Sync.
-  # Consecutive follow-up queries must stay aligned across exec, exec_params,
-  # exec_prepared, transactions, spoofed 57014, delayed trigger, and binary format.
+  # CopyInResponse ('G') and raises P0001 before reading the pipelined Sync.
+  # Surface the real trigger error and keep consecutive follow-ups aligned.
   client.exec("CREATE TEMP TABLE copy_trig (v text)")
   client.exec("CREATE FUNCTION pg_temp.copy_fail_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'before statement boom' USING ERRCODE = 'P0001'; END; $$")
   client.exec("CREATE TRIGGER tr_copy_fail BEFORE INSERT ON copy_trig FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_fail_stmt()")
 
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec("COPY copy_trig FROM STDIN") }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec("COPY copy_trig FROM STDIN") }
   live_copy_check("trigger_exec_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                           live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_params("COPY copy_trig FROM STDIN", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_params("COPY copy_trig FROM STDIN", []) }
   live_copy_check("trigger_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                             live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   client.prepare("live_copy_trig", "COPY copy_trig FROM STDIN")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_prepared("live_copy_trig", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_prepared("live_copy_trig", []) }
   live_copy_check("trigger_prepared_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                               live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  # Binary COPY on the failing statement trigger.
+  # Binary COPY reads the header before firing BEFORE INSERT statement triggers,
+  # so CopyFail aborts it before the trigger runs (PG::FeatureNotSupported).
   ok = live_copy_refused("pg: COPY FROM STDIN is not supported") do
     client.exec_params("COPY copy_trig FROM STDIN WITH (FORMAT binary)", [])
   end
   live_copy_check("trigger_binary_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                    live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and error message.
+  # Trigger spoofing the exact CopyFail SQLSTATE (57014) and message: sync boundary
+  # still stays aligned without relying on error content.
   client.exec("CREATE TEMP TABLE copy_spoof (v text)")
   client.exec("CREATE FUNCTION pg_temp.copy_spoof_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'COPY from stdin failed: COPY FROM STDIN is not supported' USING ERRCODE = '57014'; END; $$")
   client.exec("CREATE TRIGGER tr_copy_spoof BEFORE INSERT ON copy_spoof FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_spoof_stmt()")
@@ -106,13 +159,20 @@ def run_live_copy(client)
   client.exec("CREATE TEMP TABLE copy_slow (v text)")
   client.exec("CREATE FUNCTION pg_temp.copy_slow_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.1); RAISE EXCEPTION 'slow trigger boom' USING ERRCODE = 'P0001'; END; $$")
   client.exec("CREATE TRIGGER tr_copy_slow BEFORE INSERT ON copy_slow FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_slow_stmt()")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_params("COPY copy_slow FROM STDIN", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_params("COPY copy_slow FROM STDIN", []) }
   live_copy_check("trigger_slow_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                  live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
+  # Slow trigger hitting statement_timeout raises PG::QueryCanceled (57014), not FeatureNotSupported.
+  client.exec("SET statement_timeout = 20")
+  ok = live_copy_server_error("PG::QueryCanceled", "57014") { client.exec_params("COPY copy_slow FROM STDIN", []) }
+  client.exec("SET statement_timeout = 5000")
+  live_copy_check("trigger_timeout_57014_params", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
+                                                  live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
   # Failing statement trigger inside transactions across exec, exec_params, exec_prepared.
   client.exec("BEGIN")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec("COPY copy_trig FROM STDIN") }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec("COPY copy_trig FROM STDIN") }
   st_after = client.transaction_status
   client.exec("ROLLBACK")
   live_copy_check("tx_trigger_exec_copy_in", ok && st_after == PG::PQTRANS_INERROR &&
@@ -120,7 +180,7 @@ def run_live_copy(client)
                                              live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   client.exec("BEGIN")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_params("COPY copy_trig FROM STDIN", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_params("COPY copy_trig FROM STDIN", []) }
   st_after = client.transaction_status
   client.exec("ROLLBACK")
   live_copy_check("tx_trigger_params_copy_in", ok && st_after == PG::PQTRANS_INERROR &&
@@ -128,7 +188,7 @@ def run_live_copy(client)
                                                live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   client.exec("BEGIN")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_prepared("live_copy_trig", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_prepared("live_copy_trig", []) }
   st_after = client.transaction_status
   client.exec("ROLLBACK")
   live_copy_check("tx_trigger_prepared_copy_in", ok && st_after == PG::PQTRANS_INERROR &&
@@ -138,7 +198,7 @@ def run_live_copy(client)
   # Savepoint recovery after failing statement trigger on extended COPY FROM STDIN.
   client.exec("BEGIN")
   client.exec("SAVEPOINT sp_trig")
-  ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec_params("COPY copy_trig FROM STDIN", []) }
+  ok = live_copy_server_error("PG::ServerError", "P0001") { client.exec_params("COPY copy_trig FROM STDIN", []) }
   st_after = client.transaction_status
   client.exec("ROLLBACK TO SAVEPOINT sp_trig")
   live_copy_check("tx_trigger_savepoint", ok && st_after == PG::PQTRANS_INERROR &&
@@ -225,8 +285,9 @@ def run_live_copy(client)
   live_copy_check("empty_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&
                                     live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
+  # Mid-stream COPY OUT error and post-COPY OUT batch error surface PG::DivisionByZero (22012).
   client.exec("BEGIN")
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_server_error("PG::DivisionByZero", "22012") do
     client.exec("COPY (SELECT 1 / x FROM (VALUES (1), (0)) AS v(x)) TO STDOUT")
   end
   live_copy_check("mid_error_copy_out", ok && client.transaction_status == PG::PQTRANS_INERROR)
@@ -234,11 +295,27 @@ def run_live_copy(client)
   live_copy_check("mid_error_recover", client.transaction_status == PG::PQTRANS_IDLE &&
                                        live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
+  ok = live_copy_server_error("PG::DivisionByZero", "22012") do
     client.exec_params("COPY (SELECT 1 / x FROM (VALUES (1), (0)) AS v(x)) TO STDOUT", [])
   end
   live_copy_check("mid_error_params_copy_out", ok && client.transaction_status == PG::PQTRANS_IDLE &&
                                                live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
+  ok = live_copy_server_error("PG::DivisionByZero", "22012") do
+    client.exec("COPY copy_items TO STDOUT; SELECT 1 / 0")
+  end
+  live_copy_check("batch_copy_out_error", ok && client.transaction_status == PG::PQTRANS_IDLE &&
+                                          live_copy_three_followups(client, PG::PQTRANS_IDLE))
+
+  client.exec("BEGIN")
+  ok = live_copy_server_error("PG::DivisionByZero", "22012") do
+    client.exec("COPY copy_items TO STDOUT; SELECT 1 / 0")
+  end
+  st_after = client.transaction_status
+  client.exec("ROLLBACK")
+  live_copy_check("tx_batch_copy_out_error", ok && st_after == PG::PQTRANS_INERROR &&
+                                             client.transaction_status == PG::PQTRANS_IDLE &&
+                                             live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
   ok = live_copy_refused("pg: COPY TO STDOUT is not supported") do
     client.exec("SELECT 1; COPY copy_items TO STDOUT; SELECT 2")

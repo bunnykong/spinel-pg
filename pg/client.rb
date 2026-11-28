@@ -280,6 +280,17 @@ class PgClientCore
     sev == "FATAL" || sev == "PANIC"
   end
 
+  # True when an ErrorResponse is PostgreSQL's reply to our own CopyFail
+  # (SQLSTATE 57014 carrying our payload, even under localized lc_messages).
+  def copy_fail_error?(body)
+    code = PgDecode.error_field(body, "C")
+    if code != "57014"
+      return false
+    end
+    msg = PgDecode.error_field(body, "M")
+    msg.include?("COPY FROM STDIN is not supported")
+  end
+
   def track_status(body)
     s = PgDecode.ready_status(body)
     if s == "I"
@@ -413,13 +424,15 @@ class PgClientCore
   #   Sync + Close("P", "") + Sync and drain through CloseComplete ('3')
   #   and its ReadyForQuery. PostgreSQL ignores the pipelined Sync during
   #   copy-in (needing a recovery Sync after CopyFail), yet an early
-  #   failure such as a BEFORE INSERT statement trigger fails before
-  #   consuming that Sync (emitting two ReadyForQuery frames). Waiting
-  #   for the CloseComplete sentinel aligns both paths unambiguously.
+  #   failure such as COPY FREEZE or a BEFORE INSERT statement trigger
+  #   fails before consuming that Sync (emitting two ReadyForQuery frames).
+  #   Waiting for CloseComplete aligns both paths unambiguously.
   # - CopyOutResponse ('H'): discard CopyData ('d') through CopyDone ('c').
   # - CopyBothResponse ('W'): send CopyDone ('c') — walsender treats
   #   CopyFail as FATAL 08P01 — and discard CopyData through CopyDone.
-  def read_result(extended)
+  # Any real server error (other than PostgreSQL's 57014 reply to our own
+  # CopyFail) is raised with its SQLSTATE class rather than masked.
+  def read_result(extended = false)
     fields = [""]
     fields.delete_at(0)
     types = [0]
@@ -431,6 +444,7 @@ class PgClientCore
     tag = ""
     err_body = ""
     copy_err = ""
+    sent_copy_fail = false
     wait_close = 0
     failed = false
     complete = false
@@ -483,6 +497,7 @@ class PgClientCore
           reply = reply + PgWire.sync + PgWire.close("P", "") + PgWire.sync
         end
         write(reply)
+        sent_copy_fail = true
         if extended
           wait_close = wait_close + 1
         end
@@ -511,6 +526,15 @@ class PgClientCore
       elsif m.kind == "Z"
         track_status(m.body)
         if wait_close == 0
+          if failed
+            is_copy_fail = false
+            if sent_copy_fail
+              is_copy_fail = copy_fail_error?(err_body)
+            end
+            if !is_copy_fail
+              raise_error(err_body)
+            end
+          end
           if copy_err != ""
             raise_feature_not_supported(copy_err)
           end

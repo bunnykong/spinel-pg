@@ -137,6 +137,17 @@ ReadyForQuery; non-localized severity (`V`) decides, with `S` as the fallback.
 Once the connection is lost, `ready?` is false and later calls raise
 `PG::ConnectionBad` without writing.
 
+Unsupported `COPY` commands drain through ReadyForQuery and raise
+`PG::FeatureNotSupported` (with an empty `PgErrorResult`), unless a real
+server error arrives instead (which raises its SQLSTATE class). Because
+protocol v3 cannot abort `COPY ... TO STDOUT` from the client, it runs on
+the server before the client discards its stream: any side effects and
+surrounding statements commit (for example `INSERT ...; COPY t TO STDOUT`,
+`COPY t TO STDOUT; INSERT ...`, or `COPY t TO STDOUT; COMMIT`), and an open
+transaction stays `PG::PQTRANS_INTRANS`. `COPY ... FROM STDIN` is aborted
+by `CopyFail`, so an open transaction goes to `PG::PQTRANS_INERROR` (for
+example `BEGIN; COPY t FROM STDIN`).
+
 ## Auth: trust, cleartext, SCRAM-SHA-256
 
 SCRAM rides pure-Ruby SHA-256 / HMAC / PBKDF2 (`pg/scram.rb`) rather

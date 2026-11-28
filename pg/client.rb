@@ -91,27 +91,31 @@ class PgClientCore
   end
 
   def inspect
-    base = to_s
+    base = PgWire.inspect_text(to_s)
     suffix = ""
     if base.end_with?(">")
       base = base.byteslice(0, base.bytesize - 1)
       suffix = ">"
     end
-    if @lost
+    if @lost || @parser.nil?
       return base + " finished" + suffix
     end
     out = base
-    if @host.bytesize > 0
-      out = out + " host=" + @host
+    host = PgWire.inspect_text(@host)
+    if host.bytesize > 0
+      out = out + " host=" + host
     end
-    if @port > 0
-      out = out + " port=" + @port.to_s
+    port = @port.nil? ? 0 : @port.to_i
+    if port > 0
+      out = out + " port=" + port.to_s
     end
-    if @user.bytesize > 0
-      out = out + " user=" + @user
+    user = PgWire.inspect_text(@user)
+    if user.bytesize > 0
+      out = out + " user=" + user
     end
-    if @database.bytesize > 0
-      out = out + " dbname=" + @database
+    database = PgWire.inspect_text(@database)
+    if database.bytesize > 0
+      out = out + " dbname=" + database
     end
     if @status != PG::PQTRANS_IDLE
       if @status == PG::PQTRANS_ACTIVE
@@ -125,6 +129,10 @@ class PgClientCore
       end
     end
     out + suffix
+  end
+
+  def pretty_print(q)
+    q.text(inspect)
   end
 
   def ready?
@@ -173,6 +181,9 @@ class PgClientCore
   end
 
   def lost!
+    @password = ""
+    @nonce = ""
+    @parser.clear!
     if !@lost
       @lost = true
       @ready = false
@@ -220,9 +231,9 @@ class PgClientCore
   # implemented (ledgered; modern servers default to SCRAM).
   def connect!
     @ready = false
+    scram = PgScram.new("", @password, @nonce)
     begin
       write(PgWire.startup(@user, @database))
-      scram = PgScram.new("", @password, @nonce)
       while true
         m = read_msg
         if m.kind == "R"
@@ -263,7 +274,12 @@ class PgClientCore
       end
       0
     ensure
-      if !@ready
+      scram.clear!
+      @password = ""
+      @nonce = ""
+      if @ready
+        @parser.compact!
+      else
         lost!
       end
     end

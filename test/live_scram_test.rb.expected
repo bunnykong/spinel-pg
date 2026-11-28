@@ -1,12 +1,15 @@
 scram_auth   true
 inspect_open true
+marshal_open true
 current_user scram_user
 query        42
 inspect_done true
+marshal_done true
 inspect_unix true
 bad_pw       true
 bad_pw_clean true
 unreach_cln  true
 transport_in true
+transport_dn true
 bad_pw_fd    true
 done

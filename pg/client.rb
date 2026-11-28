@@ -60,9 +60,11 @@ class PgResult
     @tag
   end
 
-  # The pg gem spells cmd_tag as cmd_status (PQcmdStatus).
+  # The pg gem spells cmd_tag as cmd_status (PQcmdStatus). Like the gem, a
+  # fresh, unfrozen String each call: changing it can't change the result
+  # (or what cmd_tuples reads).
   def cmd_status
-    cmd_tag
+    @tag.dup
   end
 
   # Affected-row count as an Integer, matching the pg gem (libpq 18's

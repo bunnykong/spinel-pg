@@ -126,6 +126,18 @@ ct_check("valid_tags", all_valid)
 r_bin = ct_result("UPDATE 9".b)
 ct_check("binary_tag", r_bin.cmd_status == "UPDATE 9" && r_bin.cmd_tuples == 9)
 
+# cmd_status hands out a fresh, unfrozen copy (as the pg gem does): changing
+# it leaves the result, and cmd_tuples, as they were, and an empty tag too.
+r_mut = ct_result("UPDATE 7")
+s_mut = r_mut.cmd_status
+s_mut.replace("SELECT 999")
+r_empty = ct_result("")
+s_empty = r_empty.cmd_status
+s_empty << "x"
+ct_check("cmd_status_copy",
+         r_mut.cmd_status == "UPDATE 7" && r_mut.cmd_tuples == 7 &&
+         !r_mut.cmd_status.frozen? && r_empty.cmd_status == "" && s_empty == "x")
+
 # --- Non-counting and malformed tags must return 0 (exact PQcmdTuples) -------
 
 zero_tags = [

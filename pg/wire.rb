@@ -251,8 +251,21 @@ class PgWireParser
     q.text(inspect)
   end
 
+  EMPTY_BIN = "".b.freeze
+
   def feed(data)
-    @buf = @buf + data
+    n = @buf.bytesize
+    if @pos >= n
+      @buf = data
+      @pos = 0
+    elsif data.bytesize == 0
+      @buf
+    elsif @pos > 0
+      @buf = @buf.byteslice(@pos, n - @pos) + data
+      @pos = 0
+    else
+      @buf = @buf + data
+    end
   end
 
   def buffered_bytes
@@ -290,7 +303,8 @@ class PgWireParser
   end
 
   def try_next
-    avail = @buf.bytesize - @pos
+    n = @buf.bytesize
+    avail = n - @pos
     if avail < 5
       return false
     end
@@ -300,11 +314,14 @@ class PgWireParser
       return false
     end
     kind = @buf.byteslice(@pos, 1)
-    body = @buf.byteslice(@pos + 5, total - 5)
+    body = total == 5 ? EMPTY_BIN : @buf.byteslice(@pos + 5, total - 5)
     @msg = PgMsg.new(kind, body)
     @pos = @pos + total
-    if @pos >= 4096
-      @buf = @buf.byteslice(@pos, @buf.bytesize - @pos)
+    if @pos == n
+      @buf = ""
+      @pos = 0
+    elsif @pos >= 65536 && @pos >= (n >> 1)
+      @buf = @buf.byteslice(@pos, n - @pos)
       @pos = 0
     end
     true

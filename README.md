@@ -32,13 +32,13 @@ conn.exec("SELECT 1").getvalue(0, 0)   # => "1"
 
 ## Progress
 
-**Toward production: 14 shipped, 1 in review, 6 next, 8 planned, 2 not planned.**
+**Toward production: 15 shipped, 1 in review, 5 next, 9 planned, 2 not planned.**
 
-Updated 2026-11-29, with main at `48da287`. Every PR that changes a row also updates it here.
+Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also updates it here.
 
-- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21), [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22) and [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24).
-- **Tested on** Spinel `862f66d19` with PostgreSQL 18.3: 16 of 16 tests pass. PostgreSQL 17.12 passed 15 of 15 before [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) added a test.
-- **On CRuby 4.0.7,** the 10 unit tests also pass, with and without frozen string literals (20 of 20). `script/matrix` prints these counts.
+- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21), [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22), [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) and [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27).
+- **Tested on** Spinel `862f66d19` with PostgreSQL 18.3: 18 of 18 tests pass. PostgreSQL 17.12 passed 15 of 15 before [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) and [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) added tests.
+- **On CRuby 4.0.7,** the 11 unit tests also pass, with and without frozen string literals (22 of 22). `script/matrix` prints these counts.
 
 ### Connecting
 
@@ -69,7 +69,8 @@ Updated 2026-11-29, with main at `48da287`. Every PR that changes a row also upd
 | Query cancel | Planned | |
 | `LISTEN` and `NOTIFY` | Planned | |
 | Binary results and typed parameters | Planned | |
-| Faster multi-row reads, pipelined prepare and execute | Next | [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) |
+| Single-pass row decoding: faster multi-row reads, fewer allocations | Shipped | [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) |
+| Pipelined prepare and execute | Planned | [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) |
 
 ### Errors and safety
 
@@ -128,7 +129,7 @@ The same Conduit API on each stack, in requests per second (higher is better):
 
 **Against libpq, the gap is in the app build, not the driver.** A quiet-host rerun held one Spinel Rails build fixed, with the same Roundhouse, Spinel and emitted app, and swapped only spinel-pg. It also ran an October build of the same app on libpq. Requests per second, median of two rounds:
 
-| Workload | spinel-pg main | Row-decoding branch | October build on libpq |
+| Workload | spinel-pg main | Row decoding, #27 | October build on libpq |
 | --- | ---: | ---: | ---: |
 | `list_anonymous` | 2,626 | 2,776 | 5,272 |
 | `list_signed_in` | 2,403 | 2,524 | 4,936 |
@@ -138,9 +139,9 @@ The same Conduit API on each stack, in requests per second (higher is better):
 | `comments` | 6,353 | 6,815 | 13,121 |
 | `tags` | 7,003 | 6,972 | 6,411 |
 
-- **The driver's share:** the row-decoding branch for [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) lifts the app's reads by 4–7%, and lowers its peak memory.
+- **The driver's share:** single-pass row decoding ([#27](https://github.com/roundhouse-rb/spinel-pg/pull/27), merged) lifts the app's reads by 4–7%, and lowers its peak memory.
 - **The app build's share:** the October build on libpq serves 1.6–2.7× the reads, even while sending as many SQL statements or more. That gap comes from what changed in the emitted app.
-- **The driver alone:** in a single program running the same queries, the row-decoding branch is 7–12% faster than a libpq shim on a 20-row list and 20–23% faster on a 500-row scan.
+- **The driver alone:** in a single program running the same queries, #27's decoding is 7–12% faster than a libpq shim on a 20-row list and 20–23% faster on a 500-row scan.
 - **Conditions:** PostgreSQL 17, each app limited to 2 CPUs and 1 GiB, 16 virtual users, and host load under 7. Writes vary too much between rounds to compare.
 
 ## Principles

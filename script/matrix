@@ -110,7 +110,7 @@ def resolve_spin
     exit 1
   end
   # spin names the compiler it drives on a second line when that is another build.
-  driven = out[/^driving \S+ \S+ \(([0-9a-f]{7,40})\)/, 1]
+  driven = out[/^driving \S+ \S+ \(([^)\s]+)\)/, 1]
   sha = driven || out[/\(([0-9a-f]{7,40})\)/, 1] || out.strip
   [path, sha]
 end
@@ -152,7 +152,8 @@ end
 def child_env_for(shim_dir, spin_bin)
   env = cleared_pg_env
   parts = [shim_dir, File.dirname(spin_bin)]
-  parts.concat((ENV["PATH"] || "").split(File::PATH_SEPARATOR))
+  # The suite runs with chdir: ROOT, so relative PATH entries are made absolute first.
+  parts.concat((ENV["PATH"] || "").split(File::PATH_SEPARATOR).map { |dir| dir.empty? ? dir : File.expand_path(dir) })
   env["PATH"] = parts.reject(&:empty?).uniq.join(File::PATH_SEPARATOR)
   env
 end

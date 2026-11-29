@@ -45,7 +45,7 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 dir=$(mktemp -d)
 initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test &&
   pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
-  PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
+  env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
     'c = PG.connect(port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
 pg_ctl -D "$dir/data" stop -m fast && rm -rf "$dir"
 ```

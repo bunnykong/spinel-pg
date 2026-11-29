@@ -183,18 +183,22 @@ def run_live_copy(client)
   live_copy_check("trigger_slow_params_copy_in", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&
                                                  live_copy_three_followups(client, PG::PQTRANS_IDLE))
 
-  # Slow trigger hitting statement_timeout raises PG::QueryCanceled (57014), not FeatureNotSupported.
-  # Check PG_DIAG_CONTEXT for copy_slow_stmt and PG_DIAG_SOURCE_FUNCTION == ProcessInterrupts
-  # to prove the timeout fired inside the trigger after CopyInResponse, not during Parse/Bind.
-  client.exec("SET statement_timeout = 40")
+  # Dedicated slow trigger hitting statement_timeout raises PG::QueryCanceled (57014),
+  # not FeatureNotSupported. Give Parse, Bind, and trigger entry a 300 ms budget against
+  # a 2 s sleep, and check PG_DIAG_CONTEXT for copy_timeout_stmt plus
+  # PG_DIAG_SOURCE_FUNCTION == ProcessInterrupts so a pre-trigger timeout cannot pass.
+  client.exec("CREATE TEMP TABLE copy_timeout (v text)")
+  client.exec("CREATE FUNCTION pg_temp.copy_timeout_stmt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RAISE EXCEPTION 'timeout trigger did not cancel' USING ERRCODE = 'P0001'; END; $$")
+  client.exec("CREATE TRIGGER tr_copy_timeout BEFORE INSERT ON copy_timeout FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.copy_timeout_stmt()")
+  client.exec("SET statement_timeout = 300")
   ok = false
   begin
-    client.exec_params("COPY copy_slow FROM STDIN", [])
+    client.exec_params("COPY copy_timeout FROM STDIN", [])
   rescue PG::QueryCanceled => error
     ok = error.class.to_s == "PG::QueryCanceled" &&
          error.result.error_field(PG::PG_DIAG_SQLSTATE) == "57014" &&
          error.result.error_field(PG::PG_DIAG_SOURCE_FUNCTION) == "ProcessInterrupts" &&
-         error.result.error_field(PG::PG_DIAG_CONTEXT).to_s.include?("copy_slow_stmt")
+         error.result.error_field(PG::PG_DIAG_CONTEXT).to_s.include?("copy_timeout_stmt")
   end
   client.exec("SET statement_timeout = 5000")
   live_copy_check("trigger_timeout_57014_params", ok && client.ready? && client.transaction_status == PG::PQTRANS_IDLE &&

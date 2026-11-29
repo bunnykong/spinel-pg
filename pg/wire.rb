@@ -294,6 +294,7 @@ class PgWireParser
     @buf = ""
     @pos = 0
     @msg = PgMsg.new("", "")
+    @aliased = false
   end
 
   def inspect
@@ -317,6 +318,7 @@ class PgWireParser
     if @pos >= n
       @buf = data
       @pos = 0
+      @aliased = data.bytesize > 0
     elsif data.bytesize > 0
       if @pos > 0
         @buf = @buf.byteslice(@pos, n - @pos) + data
@@ -324,8 +326,24 @@ class PgWireParser
       else
         @buf = @buf + data
       end
+      @aliased = false
     end
     @buf
+  end
+
+  # Copy any unread tail out of the last fed buffer before the transport
+  # can overwrite a reused read buffer. Zero-copy when drained or already owned.
+  def detach!
+    return nil unless @aliased
+    n = @buf.bytesize
+    if @pos >= n
+      @buf = ""
+    else
+      @buf = @buf.byteslice(@pos, n - @pos)
+    end
+    @pos = 0
+    @aliased = false
+    nil
   end
 
   def buffered_bytes
@@ -346,10 +364,11 @@ class PgWireParser
   def compact!
     if @buf.nil? || @pos.nil? || @pos >= @buf.bytesize
       @buf = ""
-    elsif @pos > 0
+    elsif @pos > 0 || @aliased
       @buf = @buf.byteslice(@pos, @buf.bytesize - @pos)
     end
     @pos = 0
+    @aliased = false
     @msg = PgMsg.new("", "")
     nil
   end
@@ -358,6 +377,7 @@ class PgWireParser
   def clear!
     @buf = ""
     @pos = 0
+    @aliased = false
     @msg = PgMsg.new("", "")
     nil
   end
@@ -420,9 +440,11 @@ class PgWireParser
     if @pos == n
       @buf = ""
       @pos = 0
+      @aliased = false
     elsif @pos >= 65536 && @pos >= (n >> 1)
       @buf = @buf.byteslice(@pos, n - @pos)
       @pos = 0
+      @aliased = false
     end
     true
   end
@@ -459,9 +481,11 @@ class PgWireParser
       if @pos == n
         @buf = ""
         @pos = 0
+        @aliased = false
       elsif @pos >= 65536 && @pos >= (n >> 1)
         @buf = buf.byteslice(@pos, n - @pos)
         @pos = 0
+        @aliased = false
       end
     end
     count

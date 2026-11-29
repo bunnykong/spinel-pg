@@ -31,6 +31,29 @@ class ChunkTransport
   end
 end
 
+class ReusingChunkTransport
+  def initialize(chunks)
+    @chunks = chunks
+    @index = 0
+    @rbuf = "".b
+  end
+
+  def write(data)
+    data.bytesize
+  end
+
+  def read_some(max)
+    return "".b if @index >= @chunks.length
+    @rbuf.replace(@chunks[@index])
+    @index = @index + 1
+    @rbuf
+  end
+
+  def close
+    0
+  end
+end
+
 def ds_check(name, passed)
   raise "failed: " + name unless passed
   puts name + " true"
@@ -226,3 +249,39 @@ want = (PgWire.parse("", utf_sql) + PgWire.bind("", "", [utf_val, nil, 42]) +
 ds_check("utf8_single_buf_wire",
          sent == want && res.getvalue(0, 0) == utf_val &&
          utf_sql.encoding.to_s == "UTF-8" && utf_val.encoding.to_s == "UTF-8")
+
+# --- 8. Reusing read-buffer transport (readpartial(max, outbuf) idiom) --------
+reuse_rd = ds_rowdesc(["id", "body"], [23, 25])
+reuse_pad = "v" * 300
+reuse_rows = ds_datarow(["1", reuse_pad + "1"], [0, 0]) +
+             ds_datarow(["2", reuse_pad + "2"], [0, 0]) +
+             ds_datarow(["3", reuse_pad + "3"], [0, 0])
+reuse_reply = reuse_rd + reuse_rows + ds_msg("C", "SELECT 3" + PgWire.zero) + ready
+reuse_next = ds_rowdesc(["n"], [25]) + ds_datarow(["next"], [0]) +
+             ds_msg("C", "SELECT 1" + PgWire.zero) + ready
+reuse_sizes = [4096, 1000, 333, 64, 7, 1]
+reuse_ok = true
+ri = 0
+while ri < reuse_sizes.length
+  csz = reuse_sizes[ri]
+  rchunks = [ds_msg("R", PgWire.be32(0)) + ready]
+  off = 0
+  while off < reuse_reply.bytesize
+    rchunks.push(reuse_reply.byteslice(off, csz))
+    off = off + csz
+  end
+  rchunks.push(reuse_next)
+  rt = ReusingChunkTransport.new(rchunks)
+  rc = PgClientCore.new(rt, "u", "d", "", "n")
+  rc.connect!
+  r_a = rc.exec("SELECT id, body FROM t")
+  r_b = rc.exec("SELECT 'next' AS n")
+  ok = r_a.ntuples == 3 && r_a.nfields == 2 &&
+       r_a.getvalue(0, 0) == "1" && r_a.getvalue(0, 1) == reuse_pad + "1" &&
+       r_a.getvalue(1, 0) == "2" && r_a.getvalue(1, 1) == reuse_pad + "2" &&
+       r_a.getvalue(2, 0) == "3" && r_a.getvalue(2, 1) == reuse_pad + "3" &&
+       r_b.ntuples == 1 && r_b.getvalue(0, 0) == "next"
+  reuse_ok = reuse_ok && ok
+  ri = ri + 1
+end
+ds_check("reusing_read_buffer", reuse_ok)

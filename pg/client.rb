@@ -251,6 +251,7 @@ class PgClientCore
       if @parser.try_next
         return @parser.msg
       end
+      @parser.detach!
       chunk = @t.read_some(65536)
       if chunk.bytesize == 0
         lost!

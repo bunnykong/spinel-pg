@@ -86,6 +86,7 @@ leaks = [
   "postgresql://u:MARKA@[::1", "no \"]\" after the IPv6 host",
   "postgresql://u:MARKA@[]/d", "empty IPv6 host",
   "postgresql://u:MARKA@[::1]x/d", "unexpected character after the IPv6 host",
+  "postgresql://u:MARKA@[::1]\0/d?sslmode=verify-full", "unexpected character after the IPv6 host",
   "postgresql://MARKA%zz@h", "bad percent-encoding in the user",
   "postgresql://u:MARKA%zz@h", "bad percent-encoding in the password",
   "postgresql://u:MARKA%00@h", "%00 in the password",

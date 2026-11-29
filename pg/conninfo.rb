@@ -196,7 +196,7 @@ class PgConnInfo
         hosts << s.byteslice(h, p - h)
         p += 1
         term = p < n ? s.getbyte(p) : 0
-        raise_bad("invalid URI: unexpected character after the IPv6 host") if term != 0 && term != 58 && term != 47 && term != 63 && term != 44
+        raise_bad("invalid URI: unexpected character after the IPv6 host") if p < n && term != 58 && term != 47 && term != 63 && term != 44
       else
         h = p
         p += 1 while p < n && s.getbyte(p) != 58 && s.getbyte(p) != 47 && s.getbyte(p) != 63 && s.getbyte(p) != 44

@@ -215,15 +215,22 @@ ds_check("multi_stmt_drain_isolated",
          res.nfields == 1 && res.fields == ["b"] && res.ftype(0) == 25 &&
          res.ntuples == 1 && res.getvalue(0, 0) == "final" && res.cmd_tag == "SELECT 1")
 
-# --- 5. Rowless command result keeps fresh unfrozen empty fields array --------
+# --- 5. PgResult#fields returns a fresh copy so nfields always agrees ---------
 c = ds_client([parsed + bound + ds_msg("n", "") + ds_msg("C", "INSERT 0 1" + PgWire.zero) + ready,
-               bound + ds_msg("n", "") + ds_msg("C", "INSERT 0 1" + PgWire.zero) + ready])
+               bound + ds_msg("n", "") + ds_msg("C", "INSERT 0 1" + PgWire.zero) + ready,
+               ds_rowdesc(["id", "name"], [23, 25]) + ds_datarow(["1", "a"], [0, 0]) +
+                 ds_msg("C", "SELECT 1" + PgWire.zero) + ready])
 r_a = c.exec_params("INSERT INTO t VALUES ($1)", ["1"])
 r_b = c.exec_prepared("s1", ["2"])
-r_a.fields.push("mutated")
-ds_check("rowless_fields_unshared",
-         r_a.nfields == 0 && r_a.ntuples == 0 && r_a.cmd_tuples == 1 &&
-         r_b.fields.length == 0 && r_b.nfields == 0 && r_b.cmd_tuples == 1)
+r_c = c.exec("SELECT id, name FROM t")
+fa = r_a.fields
+fa.push("mutated")
+fc = r_c.fields
+fc.push("extra")
+ds_check("fields_copy_agrees_with_nfields",
+         !fa.frozen? && r_a.fields.length == 0 && r_a.nfields == 0 && r_a.ntuples == 0 && r_a.cmd_tuples == 1 &&
+         r_b.fields.length == 0 && r_b.nfields == 0 && r_b.cmd_tuples == 1 &&
+         r_c.fields == ["id", "name"] && r_c.fields.length == r_c.nfields && r_c.nfields == 2)
 
 # --- 6. Zero-column DataRow preserves row count -------------------------------
 zrow = ds_msg("D", PgWire.be16(0))

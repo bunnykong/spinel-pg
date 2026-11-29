@@ -38,8 +38,10 @@ class PgResult
     end
   end
 
+  # Fresh, unfrozen copy each call (as the pg gem does): mutating the
+  # returned array cannot make fields disagree with nfields, ftype, or getvalue.
   def fields
-    @fields
+    @fields.dup
   end
 
   def nfields
@@ -510,10 +512,6 @@ class PgClientCore
         track_status(m.body)
         if failed
           raise_error(err_body)
-        end
-        if fields.equal?(EMPTY_STRS)
-          fields = [""]
-          fields.delete_at(0)
         end
         return PgResult.new(fields, values, nulls, tag, types, row_count)
       end

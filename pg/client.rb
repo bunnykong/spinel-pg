@@ -30,6 +30,8 @@ class PgResult
     @nulls = nulls
     @tag = tag
     @types = types
+    @nfields = fields.length
+    @ntuples = @nfields == 0 ? 0 : values.length / @nfields
   end
 
   def fields
@@ -37,23 +39,20 @@ class PgResult
   end
 
   def nfields
-    @fields.length
+    @nfields
   end
 
   # PostgreSQL type OID for a zero-based column, as in the pg gem.
   # RowDescription carries it even when the result contains no rows.
   def ftype(col)
-    if col < 0 || col >= @fields.length
+    if col < 0 || col >= @nfields
       raise ArgumentError, "invalid field number " + col.to_s
     end
     @types[col]
   end
 
   def ntuples
-    if @fields.length == 0
-      return 0
-    end
-    @values.length / @fields.length
+    @ntuples
   end
 
   def cmd_tag
@@ -72,10 +71,14 @@ class PgResult
   def cmd_tuples
     tag = @tag
     n = tag.bytesize
+    if n <= 5
+      return 0
+    end
     p = -1
-    if n > 7
-      head7 = tag.byteslice(0, 7)
-      if head7 == "INSERT "
+    b0 = tag.getbyte(0)
+    if b0 == 73 # 'I' -> "INSERT "
+      if n > 7 && tag.getbyte(1) == 78 && tag.getbyte(2) == 83 && tag.getbyte(3) == 69 &&
+         tag.getbyte(4) == 82 && tag.getbyte(5) == 84 && tag.getbyte(6) == 32
         p = 7
         while p < n && tag.getbyte(p) != 32 && tag.getbyte(p) != 0
           p = p + 1
@@ -84,19 +87,37 @@ class PgResult
           return 0
         end
         p = p + 1
-      elsif head7 == "SELECT " || head7 == "DELETE " || head7 == "UPDATE "
+      end
+    elsif b0 == 83 # 'S' -> "SELECT "
+      if n > 7 && tag.getbyte(1) == 69 && tag.getbyte(2) == 76 && tag.getbyte(3) == 69 &&
+         tag.getbyte(4) == 67 && tag.getbyte(5) == 84 && tag.getbyte(6) == 32
         p = 7
       end
-    end
-    if p < 0 && n > 6
-      head6 = tag.byteslice(0, 6)
-      if head6 == "FETCH " || head6 == "MERGE "
+    elsif b0 == 85 # 'U' -> "UPDATE "
+      if n > 7 && tag.getbyte(1) == 80 && tag.getbyte(2) == 68 && tag.getbyte(3) == 65 &&
+         tag.getbyte(4) == 84 && tag.getbyte(5) == 69 && tag.getbyte(6) == 32
+        p = 7
+      end
+    elsif b0 == 68 # 'D' -> "DELETE "
+      if n > 7 && tag.getbyte(1) == 69 && tag.getbyte(2) == 76 && tag.getbyte(3) == 69 &&
+         tag.getbyte(4) == 84 && tag.getbyte(5) == 69 && tag.getbyte(6) == 32
+        p = 7
+      end
+    elsif b0 == 70 # 'F' -> "FETCH "
+      if n > 6 && tag.getbyte(1) == 69 && tag.getbyte(2) == 84 && tag.getbyte(3) == 67 &&
+         tag.getbyte(4) == 72 && tag.getbyte(5) == 32
         p = 6
       end
-    end
-    if p < 0 && n > 5
-      head5 = tag.byteslice(0, 5)
-      if head5 == "MOVE " || head5 == "COPY "
+    elsif b0 == 77 # 'M' -> "MERGE " or "MOVE "
+      b1 = tag.getbyte(1)
+      if b1 == 69 && n > 6 && tag.getbyte(2) == 82 && tag.getbyte(3) == 71 &&
+         tag.getbyte(4) == 69 && tag.getbyte(5) == 32
+        p = 6
+      elsif b1 == 79 && tag.getbyte(2) == 86 && tag.getbyte(3) == 69 && tag.getbyte(4) == 32
+        p = 5
+      end
+    elsif b0 == 67 # 'C' -> "COPY "
+      if tag.getbyte(1) == 79 && tag.getbyte(2) == 80 && tag.getbyte(3) == 89 && tag.getbyte(4) == 32
         p = 5
       end
     end
@@ -126,13 +147,13 @@ class PgResult
   end
 
   def getvalue(row, col)
-    if row < 0 || row >= ntuples
+    if row < 0 || row >= @ntuples
       raise ArgumentError, "invalid tuple number " + row.to_s
     end
-    if col < 0 || col >= @fields.length
+    if col < 0 || col >= @nfields
       raise ArgumentError, "invalid field number " + col.to_s
     end
-    idx = row * @fields.length + col
+    idx = row * @nfields + col
     if @nulls[idx] == 1
       return nil
     end
@@ -277,12 +298,12 @@ class PgClientCore
   end
 
   def track_status(body)
-    s = PgDecode.ready_status(body)
-    if s == "I"
+    b = body.bytesize > 0 ? body.getbyte(0) : -1
+    if b == 73 # 'I'
       @status = PG::PQTRANS_IDLE
-    elsif s == "T"
+    elsif b == 84 # 'T'
       @status = PG::PQTRANS_INTRANS
-    elsif s == "E"
+    elsif b == 69 # 'E'
       @status = PG::PQTRANS_INERROR
     else
       @status = PG::PQTRANS_UNKNOWN
@@ -364,7 +385,11 @@ class PgClientCore
   # apart from the SQL ($1, $2, ...), so nothing is quoted or
   # interpolated. nil is SQL NULL; other values go as their to_s.
   def exec_params(sql, params)
-    write(PgWire.parse("", sql.to_s) + portal_messages("", params))
+    buf = "".b
+    PgWire.append_parse(buf, "", sql.to_s)
+    PgWire.append_bind(buf, "", "", params)
+    buf << PgWire::PORTAL_TAIL
+    write(buf)
     r = read_result
     r
   end
@@ -372,7 +397,10 @@ class PgClientCore
   # Named prepared statement: parsed once, then run any number of times
   # with exec_prepared (no Parse). The result has no rows.
   def prepare(name, sql)
-    write(PgWire.parse(name.to_s, sql.to_s) + PgWire.sync)
+    buf = "".b
+    PgWire.append_parse(buf, name.to_s, sql.to_s)
+    buf << PgWire::SYNC_MSG
+    write(buf)
     r = read_result
     r
   end
@@ -386,7 +414,7 @@ class PgClientCore
   # Frees a prepared statement on the server (the protocol's Close; same
   # effect as DEALLOCATE).
   def close_prepared(name)
-    write(PgWire.close("S", name.to_s) + PgWire.sync)
+    write(PgWire.close("S", name.to_s) + PgWire::SYNC_MSG)
     r = read_result
     r
   end
@@ -397,21 +425,22 @@ class PgClientCore
   # ReadyForQuery, so read_result's drain-then-raise leaves the
   # connection ready for the next call.
   def portal_messages(statement, params)
-    PgWire.bind("", statement, params) + PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync
+    buf = "".b
+    PgWire.append_bind(buf, "", statement, params)
+    buf << PgWire::PORTAL_TAIL
   end
+
+  EMPTY_STRS = ([""].tap { |a| a.delete_at(0) }).freeze
+  EMPTY_INTS = ([0].tap { |a| a.delete_at(0) }).freeze
 
   # One result, read through ReadyForQuery. An ErrorResponse raises only
   # once ReadyForQuery is in, so the next call starts on a message
   # boundary; one that ends the session raises at once.
   def read_result
-    fields = [""]
-    fields.delete_at(0)
-    types = [0]
-    types.delete_at(0)
-    values = [""]
-    values.delete_at(0)
-    nulls = [0]
-    nulls.delete_at(0)
+    fields = EMPTY_STRS
+    types = EMPTY_INTS
+    values = EMPTY_STRS
+    nulls = EMPTY_INTS
     tag = ""
     err_body = ""
     failed = false
@@ -421,7 +450,14 @@ class PgClientCore
       # Keep the completed result through asynchronous messages and ReadyForQuery,
       # but start fresh when the next command's reply arrives.
       if complete && m.kind != "Z" && m.kind != "N" && m.kind != "S" && m.kind != "A"
-        # Fresh typed arrays avoid shifting every accumulated cell on reset.
+        fields = EMPTY_STRS
+        types = EMPTY_INTS
+        values = EMPTY_STRS
+        nulls = EMPTY_INTS
+        tag = ""
+        complete = false
+      end
+      if m.kind == "T"
         fields = [""]
         fields.delete_at(0)
         types = [0]
@@ -430,23 +466,15 @@ class PgClientCore
         values.delete_at(0)
         nulls = [0]
         nulls.delete_at(0)
-        tag = ""
-        complete = false
-      end
-      if m.kind == "T"
-        if fields.length > 0 || types.length > 0 || values.length > 0 || nulls.length > 0
-          fields = [""]
-          fields.delete_at(0)
-          types = [0]
-          types.delete_at(0)
+        PgDecode.decode_fields_into(m.body, fields, types)
+        @parser.drain_data_rows(values, nulls)
+      elsif m.kind == "D"
+        if values.equal?(EMPTY_STRS)
           values = [""]
           values.delete_at(0)
           nulls = [0]
           nulls.delete_at(0)
         end
-        PgDecode.decode_fields_into(m.body, fields, types)
-        @parser.drain_data_rows(values, nulls)
-      elsif m.kind == "D"
         PgDecode.decode_row_into(m.body, 0, values, nulls)
         @parser.drain_data_rows(values, nulls)
       elsif m.kind == "C"
@@ -465,6 +493,10 @@ class PgClientCore
         track_status(m.body)
         if failed
           raise_error(err_body)
+        end
+        if fields.equal?(EMPTY_STRS)
+          fields = [""]
+          fields.delete_at(0)
         end
         return PgResult.new(fields, values, nulls, tag, types)
       end

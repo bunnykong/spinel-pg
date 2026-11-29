@@ -246,9 +246,24 @@ class PgScram
     @password = password
     @cnonce = client_nonce
     @client_first_bare = "n=" + username + ",r=" + client_nonce
-    @auth_message = ""
     @server_signature_b64 = ""
     @error = ""
+  end
+
+  def inspect
+    to_s
+  end
+
+  def pretty_print(q)
+    q.text(inspect)
+  end
+
+  def clear!
+    @password = ""
+    @cnonce = ""
+    @client_first_bare = ""
+    @server_signature_b64 = ""
+    nil
   end
 
   def error
@@ -262,42 +277,57 @@ class PgScram
   # server-first: "r=<nonce>,s=<b64 salt>,i=<iterations>" -> client-final.
   # Returns "" and sets error() on a malformed challenge.
   def client_final(server_first)
-    snonce = PgScram.attr_of(server_first, "r")
-    salt_b64 = PgScram.attr_of(server_first, "s")
-    iters_s = PgScram.attr_of(server_first, "i")
-    if snonce.bytesize == 0 || salt_b64.bytesize == 0 || iters_s.bytesize == 0
-      @error = "scram: malformed server-first: " + server_first
-      return ""
-    end
-    if snonce.byteslice(0, @cnonce.bytesize) != @cnonce
-      @error = "scram: server nonce does not extend client nonce"
-      return ""
-    end
-    salt = PgBase64.decode(salt_b64)
-    iters = iters_s.to_i
+    begin
+      snonce = PgScram.attr_of(server_first, "r")
+      salt_b64 = PgScram.attr_of(server_first, "s")
+      iters_s = PgScram.attr_of(server_first, "i")
+      if snonce.bytesize == 0 || salt_b64.bytesize == 0 || iters_s.bytesize == 0
+        @error = "scram: malformed server-first"
+        @server_signature_b64 = ""
+        return ""
+      end
+      # client_final clears the client nonce once it has run; an empty one means a repeated
+      # SASLContinue, and an empty prefix would match any server nonce.
+      if @cnonce.bytesize == 0 || snonce.byteslice(0, @cnonce.bytesize) != @cnonce
+        @error = "scram: server nonce does not extend client nonce"
+        @server_signature_b64 = ""
+        return ""
+      end
+      salt = PgBase64.decode(salt_b64)
+      iters = iters_s.to_i
 
-    salted = PgSha256.pbkdf2(@password, salt, iters)
-    client_key = PgSha256.hmac(salted, "Client Key")
-    stored_key = PgSha256.digest(client_key)
-    without_proof = "c=biws,r=" + snonce
-    @auth_message = @client_first_bare + "," + server_first + "," + without_proof
-    client_sig = PgSha256.hmac(stored_key, @auth_message)
-    proof = []
-    i = 0
-    while i < 32
-      proof.push(client_key.getbyte(i) ^ client_sig.getbyte(i))
-      i = i + 1
+      salted = PgSha256.pbkdf2(@password, salt, iters)
+      client_key = PgSha256.hmac(salted, "Client Key")
+      stored_key = PgSha256.digest(client_key)
+      without_proof = "c=biws,r=" + snonce
+      auth_message = @client_first_bare + "," + server_first + "," + without_proof
+      client_sig = PgSha256.hmac(stored_key, auth_message)
+      proof = []
+      i = 0
+      while i < 32
+        proof.push(client_key.getbyte(i) ^ client_sig.getbyte(i))
+        i = i + 1
+      end
+      server_key = PgSha256.hmac(salted, "Server Key")
+      @server_signature_b64 = PgBase64.encode(PgSha256.hmac(server_key, auth_message))
+      without_proof + ",p=" + PgBase64.encode(proof.pack("C*"))
+    ensure
+      @password = ""
+      @cnonce = ""
+      @client_first_bare = ""
     end
-    server_key = PgSha256.hmac(salted, "Server Key")
-    @server_signature_b64 = PgBase64.encode(PgSha256.hmac(server_key, @auth_message))
-    without_proof + ",p=" + PgBase64.encode(proof.pack("C*"))
   end
 
   # server-final: "v=<b64 ServerSignature>" — true iff the server knew
   # the password too.
   def verify_server_final(server_final)
+    expected = @server_signature_b64
+    clear!
+    if expected.bytesize == 0
+      return false
+    end
     v = PgScram.attr_of(server_final, "v")
-    v == @server_signature_b64
+    v.bytesize > 0 && v == expected
   end
 
   # "k=v,k2=v2" attribute extraction.

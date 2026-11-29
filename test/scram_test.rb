@@ -80,6 +80,13 @@ ok = bad == ""
 ok = ok && sc.error.include?("nonce")
 puts "scram_nonce  " + ok.to_s
 
+# a repeated SASLContinue (client_final run twice on one exchange) is refused:
+# the cleared client nonce must not match any server nonce
+sc = PgScram.new("user", "pencil", "rOprNGfwEbeRWgbNEkqO")
+sc.client_final(server_first)
+again = sc.client_final(server_first)
+puts "scram_repeat " + (again == "" && sc.error.include?("nonce")).to_s
+
 # malformed server-first
 sc = PgScram.new("", "pw", "abc")
 bad = sc.client_final("garbage")

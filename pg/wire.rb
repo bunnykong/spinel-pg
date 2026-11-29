@@ -155,6 +155,39 @@ module PgWire
   def self.zero
     [0].pack("C*")
   end
+
+  # Format an arbitrary value as a UTF-8 string for inspect output without
+  # mutating the caller's string or raising on nil or mixed encodings.
+  def self.inspect_text(val)
+    if val.nil?
+      return ""
+    end
+    s = val.to_s
+    if s.bytesize == 0
+      return ""
+    end
+    # A UTF-8 label alone doesn't make the bytes valid: invalid ones take the escaping path below.
+    if s.encoding.to_s == "UTF-8" && s.valid_encoding?
+      return s
+    end
+    copy = s.byteslice(0, s.bytesize).force_encoding("UTF-8")
+    if copy.valid_encoding?
+      return copy
+    end
+    hex = "0123456789ABCDEF"
+    out = ""
+    i = 0
+    while i < s.bytesize
+      byte = s.getbyte(i)
+      if byte >= 0x20 && byte <= 0x7e && byte != 0x5c
+        out = out + byte.chr
+      else
+        out = out + "\\x" + hex[byte >> 4] + hex[byte & 0x0f]
+      end
+      i = i + 1
+    end
+    out
+  end
 end
 
 # One backend message: a type byte and its body. Deliberately flat —
@@ -177,6 +210,22 @@ class PgMsg
   def body
     @body
   end
+
+  def inspect
+    base = PgWire.inspect_text(to_s)
+    suffix = ""
+    if base.end_with?(">")
+      base = base.byteslice(0, base.bytesize - 1)
+      suffix = ">"
+    end
+    len = @body.nil? ? 0 : @body.to_s.bytesize
+    kind = @kind.nil? ? "nil" : PgWire.inspect_text(@kind.inspect)
+    base + " kind=" + kind + " bytes=" + len.to_s + suffix
+  end
+
+  def pretty_print(q)
+    q.text(inspect)
+  end
 end
 
 # Incremental backend-message parser. feed() raw socket bytes;
@@ -188,16 +237,56 @@ class PgWireParser
     @msg = PgMsg.new("", "")
   end
 
+  def inspect
+    base = PgWire.inspect_text(to_s)
+    suffix = ""
+    if base.end_with?(">")
+      base = base.byteslice(0, base.bytesize - 1)
+      suffix = ">"
+    end
+    base + " buffered=" + buffered_bytes.to_s + suffix
+  end
+
+  def pretty_print(q)
+    q.text(inspect)
+  end
+
   def feed(data)
     @buf = @buf + data
   end
 
   def buffered_bytes
-    @buf.bytesize - @pos
+    if @buf.nil?
+      return 0
+    end
+    pos = @pos.nil? ? 0 : @pos
+    avail = @buf.bytesize - pos
+    avail > 0 ? avail : 0
   end
 
   def msg
     @msg
+  end
+
+  # Drop consumed bytes and the last parsed message so startup auth frames
+  # and backend cancel keys do not remain buffered on the connection.
+  def compact!
+    if @buf.nil? || @pos.nil? || @pos >= @buf.bytesize
+      @buf = ""
+    elsif @pos > 0
+      @buf = @buf.byteslice(@pos, @buf.bytesize - @pos)
+    end
+    @pos = 0
+    @msg = PgMsg.new("", "")
+    nil
+  end
+
+  # Discard all buffered bytes and the last parsed message (on close/loss).
+  def clear!
+    @buf = ""
+    @pos = 0
+    @msg = PgMsg.new("", "")
+    nil
   end
 
   def try_next

@@ -202,11 +202,11 @@ ds_check("rowless_fields_unshared",
          r_a.nfields == 0 && r_a.ntuples == 0 && r_a.cmd_tuples == 1 &&
          r_b.fields.length == 0 && r_b.nfields == 0 && r_b.cmd_tuples == 1)
 
-# --- 6. Zero-column DataRow does not break drain_data_rows --------------------
+# --- 6. Zero-column DataRow preserves row count -------------------------------
 zrow = ds_msg("D", PgWire.be16(0))
 c = ds_client([ds_rowdesc([], []) + zrow + zrow + ds_msg("C", "SELECT 2" + PgWire.zero) + ready])
-res = c.exec("SELECT")
-ds_check("zero_col_datarow", res.nfields == 0 && res.ntuples == 0 && res.cmd_tag == "SELECT 2")
+res = c.exec("SELECT FROM generate_series(1, 2)")
+ds_check("zero_col_datarow", res.nfields == 0 && res.ntuples == 2 && res.cmd_tag == "SELECT 2")
 
 # --- 7. Non-ASCII UTF-8 parameters & SQL via single-buffer exec_params --------
 utf_sql = "SELECT $1, '" + "é" * 70 + "'"

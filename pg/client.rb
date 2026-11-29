@@ -24,14 +24,18 @@ end
 # StrArray with a parallel null-flag IntArray — and nil appears only at
 # the getvalue edge (the redis-rb-proven String|nil contract).
 class PgResult
-  def initialize(fields, values, nulls, tag, types)
+  def initialize(fields, values, nulls, tag, types, ntuples = -1)
     @fields = fields
     @values = values
     @nulls = nulls
     @tag = tag
     @types = types
     @nfields = fields.length
-    @ntuples = @nfields == 0 ? 0 : values.length / @nfields
+    if ntuples >= 0
+      @ntuples = ntuples
+    else
+      @ntuples = @nfields == 0 ? 0 : values.length / @nfields
+    end
   end
 
   def fields
@@ -441,6 +445,7 @@ class PgClientCore
     types = EMPTY_INTS
     values = EMPTY_STRS
     nulls = EMPTY_INTS
+    row_count = 0
     tag = ""
     err_body = ""
     failed = false
@@ -454,6 +459,7 @@ class PgClientCore
         types = EMPTY_INTS
         values = EMPTY_STRS
         nulls = EMPTY_INTS
+        row_count = 0
         tag = ""
         complete = false
       end
@@ -467,7 +473,7 @@ class PgClientCore
         nulls = [0]
         nulls.delete_at(0)
         PgDecode.decode_fields_into(m.body, fields, types)
-        @parser.drain_data_rows(values, nulls)
+        row_count = @parser.drain_data_rows(values, nulls)
       elsif m.kind == "D"
         if values.equal?(EMPTY_STRS)
           values = [""]
@@ -476,7 +482,7 @@ class PgClientCore
           nulls.delete_at(0)
         end
         PgDecode.decode_row_into(m.body, 0, values, nulls)
-        @parser.drain_data_rows(values, nulls)
+        row_count = row_count + 1 + @parser.drain_data_rows(values, nulls)
       elsif m.kind == "C"
         tag = PgDecode.command_tag(m.body)
         complete = true
@@ -498,7 +504,7 @@ class PgClientCore
           fields = [""]
           fields.delete_at(0)
         end
-        return PgResult.new(fields, values, nulls, tag, types)
+        return PgResult.new(fields, values, nulls, tag, types, row_count)
       end
       # "N" notices / "S" parameter changes / "A" notifications: ignored.
       # So are replies with no result data: "1" ParseComplete, "2" BindComplete, "3"

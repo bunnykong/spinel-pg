@@ -39,7 +39,7 @@ os_user = Etc.getpwuid.name
 i = 0
 while i < CONNINFO_RESOLVE.length
   input = CONNINFO_RESOLVE[i]
-  want = CONNINFO_RESOLVE[i + 2]
+  want = CONNINFO_RESOLVE[i + 2].gsub("[<os user>]", "[" + os_user + "]")
   saved = ENV.to_h
   env_names.each { |n| ENV.delete(n) }
   ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
@@ -71,7 +71,7 @@ while i < CONNINFO_RESOLVE.length
   ensure
     ENV.replace(saved)
   end
-  oracle_check("resolve", input + " / " + CONNINFO_RESOLVE[i + 1], want, got.gsub("[" + os_user + "]", "[<os user>]"))
+  oracle_check("resolve", input + " / " + CONNINFO_RESOLVE[i + 1], want, got)
   i += 3
 end
 

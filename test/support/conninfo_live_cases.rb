@@ -10,8 +10,11 @@
 # Only placeholder passwords. A refusal prints "refused": the classes
 # differ for auth failures (see README, Server errors).
 
-LIVE_ENV = ["PGHOST", "PGHOSTADDR", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGAPPNAME",
-  "PGOPTIONS", "PGSSLMODE", "PGSERVICE", "PGPASSFILE", "PGCLIENTENCODING", "PGTARGETSESSIONATTRS"]
+# Every PG* variable is cleared first, so none inherited (an empty
+# PGCHANNELBINDING, which libpq 18 refuses) changes what connects.
+def live_clear_env
+  ENV.keys.each { |n| ENV.delete(n) if n.start_with?("PG") }
+end
 
 def live_show(label, c)
   app = c.exec("SHOW application_name").getvalue(0, 0).to_s
@@ -33,7 +36,7 @@ def live_try(label, conninfo)
 end
 
 def run_live_conninfo(port, dir, password, password_in_uri)
-  LIVE_ENV.each { |n| ENV.delete(n) }
+  live_clear_env
   p = port.to_s
   creds = "spinel_test:" + password_in_uri + "@"
 
@@ -97,7 +100,7 @@ def run_live_conninfo(port, dir, password, password_in_uri)
   ENV["PGPASSWORD"] = "wrong-placeholder"
   live_try("url_pw_wins ", "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=pw")
   live_try("env_pw_wrong", "postgresql://spinel_test@127.0.0.1:" + p + "/postgres")
-  LIVE_ENV.each { |n| ENV.delete(n) }
+  live_clear_env
 
   ["disable", "allow", "prefer", "require"].each do |mode|
     live_try("sslmode_" + mode.ljust(7), "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=" + mode + "&sslmode=" + mode)

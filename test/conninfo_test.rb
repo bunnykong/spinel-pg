@@ -176,6 +176,8 @@ refused = [
   "load_balance_hosts=RANDOM", "this load_balance_hosts value", "replication=database", "this replication value",
   "client_encoding=LATIN1", "this client_encoding value", "client_encoding=auto", "this client_encoding value",
   "options='-c client_encoding=LATIN1'", "client_encoding in options", "options=--CLIENT-ENCODING=LATIN1", "client_encoding in options",
+  "options=-cclient_encoding=LATIN1", "client_encoding in options", "options='-ec client_encoding=latin1'", "client_encoding in options",
+  "options='-c TimeZone=UTC -c client_encoding=auto'", "client_encoding in options", "options='-c client_encoding'", "client_encoding in options",
   "service=mysvc", "service is not supported", "passfile=/etc/pgpass", "passfile is not supported",
   "require_auth=scram-sha-256", "require_auth is not supported", "requirepeer=postgres", "requirepeer is not supported",
   "host=a,b", "multi-host lists are not supported yet (host)", "port=5432,5433", "multi-host lists are not supported yet (port)",
@@ -245,7 +247,9 @@ accepted = ["", "sslmode=disable", "sslmode=allow", "sslmode=prefer", "gssencmod
   "replication=FALSE", "replication=f", "replication=N", "replication=''", "max_protocol_version=3.2",
   "max_protocol_version=latest", "load_balance_hosts=random", "passfile=''", "require_auth=''",
   "sslrootcert=/etc/ssl/root.crt", "connect_timeout=5 keepalives=1", "postgresql://[::1]:5433/d",
-  "hostaddr=127.0.0.1", "hostaddr=::1", "hostaddr=::ffff:192.0.2.1", "hostaddr='fe80::1%lo0'", "hostaddr=127.1", "hostaddr=''"]
+  "hostaddr=127.0.0.1", "hostaddr=::1", "hostaddr=::ffff:192.0.2.1", "hostaddr='fe80::1%lo0'", "hostaddr=127.1", "hostaddr=''",
+  "options='-c application_name=client_encoding_probe'", "options='-c client_encoding=UTF8'",
+  "options='-c TimeZone=UTC --client-encoding=Unicode'", "options='-c application_name=a\\\\ -c\\\\ client_encoding=LATIN1'"]
 accepted.each { |s| ci_check("accept " + s, ci_refusal(s) == "") }
 
 ports = ["0016471", " 16471", "16471 ", "+16471", "\t+0016471\n"]

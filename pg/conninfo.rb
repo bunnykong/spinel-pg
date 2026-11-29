@@ -39,14 +39,21 @@ class PgConnInfo
   # Shown as [redacted] by inspect.
   SECRETS = ["password", "sslpassword", "scram_client_key", "scram_server_key", "oauth_client_secret"]
 
+  # The client_encoding values this client speaks, compared without case.
+  UTF8_NAMES = "utf8,utf-8,utf_8,unicode"
+
   # Settings this client can't honor yet, with the values it can (none:
   # the setting must be unset). libpq's default is always among them;
   # replication and client_encoding compare without case.
   LIMITS = ("sslmode=disable,allow,prefer sslnegotiation=postgres sslcertmode=disable,allow " +
     "gssencmode=disable,prefer channel_binding=disable,prefer target_session_attrs=any " +
     "min_protocol_version=3.0 max_protocol_version=3.0,3.2,latest load_balance_hosts=disable,random " +
-    "replication=false,f,off,no,n,0 client_encoding=utf8,utf-8,utf_8,unicode " +
+    "replication=false,f,off,no,n,0 client_encoding=" + UTF8_NAMES + " " +
     "service= passfile= require_auth= requirepeer=").split(" ")
+
+  # The server's switches that take an argument, from PostgreSQL 18's
+  # "B:bC:c:D:d:EeFf:h:ijk:lN:nOPp:r:S:sTt:v:W:-:".
+  ARG_SWITCHES = "BCcDdfhkNprStvW-".bytes
 
   # libpq 18 refuses these given as "", explicitly or in the environment,
   # rather than falling back to the default.
@@ -288,9 +295,13 @@ class PgConnInfo
     if setting("sslrootcert") == "system"
       raise_bad("sslrootcert=system is not supported yet" + tls_note("ssl"))
     end
-    o = setting("options").downcase
-    if o.include?("client_encoding") || o.include?("client-encoding")
-      raise_bad("client_encoding in options is not supported (UTF8 only)")
+    # Startup sends client_encoding=UTF8 after options, and the server
+    # applies it last, so any other value there would be ignored.
+    option_settings(setting("options")).each do |s|
+      eq = s.include?("=") ? s.index("=").to_i : s.length
+      next if s[0, eq].downcase.tr("-", "_") != "client_encoding"
+      v = eq < s.length ? s[eq + 1, s.length - eq - 1].downcase : ""
+      raise_bad("client_encoding in options is not supported (UTF8 only)") if !UTF8_NAMES.split(",").include?(v)
     end
     ["host", "hostaddr", "port"].each do |key|
       raise_bad("multi-host lists are not supported yet (" + key + ")") if setting(key).include?(",")
@@ -299,6 +310,60 @@ class PgConnInfo
     raise_bad("hostaddr is not a numeric IP address") if a != "" && !numeric_address?(a)
     port
     nil
+  end
+
+  # The settings in `options`, read as the server reads them: words split
+  # at blanks, where a backslash keeps the next byte, then its switches:
+  # "-c name=value", "-cname=value", "-ec name=value", "--name=value".
+  # Each is "name=value"; the server compares names without case and
+  # reads "-" as "_".
+  def option_settings(o)
+    words = [""]
+    words.delete_at(0)
+    n = o.bytesize
+    i = 0
+    while i < n
+      if space?(o.getbyte(i))
+        i += 1
+        next
+      end
+      w = "".b
+      esc = false
+      while i < n && (esc || !space?(o.getbyte(i)))
+        b = o.getbyte(i)
+        if !esc && b == 92
+          esc = true
+        else
+          esc = false
+          w << b
+        end
+        i += 1
+      end
+      words.push(w.force_encoding("UTF-8"))
+    end
+    out = [""]
+    out.delete_at(0)
+    i = 0
+    while i < words.length
+      w = words[i]
+      i += 1
+      break if w == "--"
+      next if w.bytesize < 2 || w.getbyte(0) != 45
+      j = 1
+      while j < w.bytesize
+        f = w.getbyte(j)
+        j += 1
+        next if !ARG_SWITCHES.include?(f)
+        arg = w.byteslice(j, w.bytesize - j)
+        if arg == "" && i < words.length
+          arg = words[i]
+          i += 1
+        end
+        out.push(arg) if f == 99 || f == 45
+        break
+      end
+    end
+    out
   end
 
   def tls_note(key)

@@ -33,6 +33,7 @@ positional   spinel_test app=
 five_and_kw  app=five
 block_closes true
 block_raises PG::DivisionByZero closed=true
+options_utf8 UTF8 app=client_encoding_probe
 refused      sslmode=require true
 refused      sslmode=verify-full true
 refused      host=127.0.0.1,localhost true

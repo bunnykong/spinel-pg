@@ -258,14 +258,15 @@ class PgWireParser
     if @pos >= n
       @buf = data
       @pos = 0
-    elsif data.bytesize == 0
-      @buf
-    elsif @pos > 0
-      @buf = @buf.byteslice(@pos, n - @pos) + data
-      @pos = 0
-    else
-      @buf = @buf + data
+    elsif data.bytesize > 0
+      if @pos > 0
+        @buf = @buf.byteslice(@pos, n - @pos) + data
+        @pos = 0
+      else
+        @buf = @buf + data
+      end
     end
+    @buf
   end
 
   def buffered_bytes
@@ -326,6 +327,46 @@ class PgWireParser
     end
     true
   end
+
+  # Decode consecutive complete DataRow ('D') frames currently buffered
+  # directly into `values` and `nulls`, avoiding PgMsg and body allocations.
+  def drain_data_rows(values, nulls)
+    buf = @buf
+    n = buf.bytesize
+    pos = @pos
+    count = 0
+    while pos + 5 <= n && buf.getbyte(pos) == 68
+      b0 = buf.getbyte(pos + 1)
+      b1 = buf.getbyte(pos + 2)
+      b2 = buf.getbyte(pos + 3)
+      b3 = buf.getbyte(pos + 4)
+      if b0 >= 128
+        break
+      end
+      len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+      if len < 6
+        break
+      end
+      total = len + 1
+      if pos + total > n
+        break
+      end
+      PgDecode.decode_row_into(buf, pos + 5, values, nulls)
+      pos = pos + total
+      count = count + 1
+    end
+    if count > 0
+      @pos = pos
+      if @pos == n
+        @buf = ""
+        @pos = 0
+      elsif @pos >= 65536 && @pos >= (n >> 1)
+        @buf = buf.byteslice(@pos, n - @pos)
+        @pos = 0
+      end
+    end
+    count
+  end
 end
 
 # Per-type body decoding: small pure helpers over PgMsg bodies.
@@ -366,6 +407,26 @@ module PgDecode
   # 'Z' status byte: "I" idle, "T" in transaction, "E" failed.
   def self.ready_status(body)
     body.byteslice(0, 1)
+  end
+
+  # Single-pass RowDescription decoder: appends field names and unsigned
+  # type OIDs in one scan of `body`.
+  def self.decode_fields_into(body, fields, types)
+    nfields = PgWire.read16(body, 0)
+    i = 2
+    k = 0
+    while k < nfields
+      start = i
+      while body.getbyte(i) != 0
+        i = i + 1
+      end
+      fields.push(body.byteslice(start, i - start).force_encoding("UTF-8"))
+      i = i + 1            # NUL
+      types.push(oid_at(body, i + 6))   # past tableoid(4) attnum(2)
+      i = i + 18           # tableoid(4) attnum(2) typoid(4) typlen(2) atttypmod(4) format(2)
+      k = k + 1
+    end
+    nfields
   end
 
   # 'T' RowDescription: just the field names (Array<String>); the rest
@@ -431,6 +492,37 @@ module PgDecode
       v = v + 4294967296
     end
     v
+  end
+
+  # Single-pass DataRow decoder starting at byte offset `off` in `buf`:
+  # appends column values directly to `values` ("" for NULL) and 0/1 flags
+  # to `nulls` without intermediate per-row arrays or a body slice.
+  def self.decode_row_into(buf, off, values, nulls)
+    ncols = (buf.getbyte(off) << 8) | buf.getbyte(off + 1)
+    i = off + 2
+    k = 0
+    while k < ncols
+      b0 = buf.getbyte(i)
+      b1 = buf.getbyte(i + 1)
+      b2 = buf.getbyte(i + 2)
+      b3 = buf.getbyte(i + 3)
+      i = i + 4
+      if b0 >= 128
+        values.push("")
+        nulls.push(1)
+      else
+        len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        if len == 0
+          values.push(+"")
+        else
+          values.push(buf.byteslice(i, len).force_encoding("UTF-8"))
+          i = i + len
+        end
+        nulls.push(0)
+      end
+      k = k + 1
+    end
+    ncols
   end
 
   # 'D' DataRow: column values; a NULL column (length -1) becomes the

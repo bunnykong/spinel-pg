@@ -434,23 +434,21 @@ class PgClientCore
         complete = false
       end
       if m.kind == "T"
-        fields = PgDecode.field_names(m.body)
-        types = PgDecode.field_types(m.body)
-        values = [""]
-        values.delete_at(0)
-        nulls = [0]
-        nulls.delete_at(0)
-      elsif m.kind == "D"
-        row = PgDecode.row_values(m.body, "")
-        # Parallel null flags: row_values hands back "" for NULL with a
-        # second pass marking which were genuinely null.
-        flags = PgDecode.row_null_flags(m.body)
-        i = 0
-        while i < row.length
-          values.push(row[i])
-          nulls.push(flags[i])
-          i = i + 1
+        if fields.length > 0 || types.length > 0 || values.length > 0 || nulls.length > 0
+          fields = [""]
+          fields.delete_at(0)
+          types = [0]
+          types.delete_at(0)
+          values = [""]
+          values.delete_at(0)
+          nulls = [0]
+          nulls.delete_at(0)
         end
+        PgDecode.decode_fields_into(m.body, fields, types)
+        @parser.drain_data_rows(values, nulls)
+      elsif m.kind == "D"
+        PgDecode.decode_row_into(m.body, 0, values, nulls)
+        @parser.drain_data_rows(values, nulls)
       elsif m.kind == "C"
         tag = PgDecode.command_tag(m.body)
         complete = true

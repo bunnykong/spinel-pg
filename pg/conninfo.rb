@@ -63,16 +63,15 @@ class PgConnInfo
     -1
   end
 
-  # Store one setting, as libpq's conninfo_storeval does.
+  # Store one setting, as libpq's conninfo_storeval does: requiressl is
+  # sslmode, "require" when its value starts with "1", else "prefer".
   def set(key, value)
-    if key == "requiressl"
-      key = "sslmode"
-      value = value.start_with?("1") ? "require" : "prefer"
-    end
-    i = slot(key)
+    i = slot(key == "requiressl" ? "sslmode" : key)
     raise_bad("invalid connection option \"" + key + "\"") if i < 0
-    # A byte scan: String#include? stopped at NUL before matz/spinel#1778.
+    # The value as given, before requiressl replaces it. A byte scan:
+    # String#include? stopped at NUL before matz/spinel#1778.
     value.each_byte { |b| raise_bad("a NUL byte in " + key) if b == 0 }
+    value = value.start_with?("1") ? "require" : "prefer" if key == "requiressl"
     @vals[i] = value
     @given[i] = 1
     self
@@ -147,6 +146,8 @@ class PgConnInfo
       i += 1 while i < n && space?(s.getbyte(i))
       quoted = i < n && s.getbyte(i) == 39
       i += 1 if quoted
+      # One buffer, a byte appended at a time: String#+ would copy the
+      # value so far for each byte.
       val = "".b
       while true
         if i >= n
@@ -157,10 +158,10 @@ class PgConnInfo
         i += 1
         break if (quoted && b == 39) || (!quoted && space?(b))
         if b == 92
-          val = val + s.byteslice(i, 1).b if i < n
+          val << s.getbyte(i) if i < n
           i += 1
         else
-          val = val + s.byteslice(i - 1, 1).b
+          val << b
         end
       end
       set(key, val.force_encoding("UTF-8"))
@@ -182,8 +183,8 @@ class PgConnInfo
       set("password", decode(s.byteslice(c + 1, q - c - 1), "password")) if q > c + 1
       p = q + 1
     end
-    hosts = ""
-    ports = ""
+    hosts = "".b
+    ports = "".b
     term = 0
     while true
       if p < n && s.getbyte(p) == 91
@@ -192,27 +193,27 @@ class PgConnInfo
         p += 1 while p < n && s.getbyte(p) != 93
         raise_bad("invalid URI: no \"]\" after the IPv6 host") if p >= n
         raise_bad("invalid URI: empty IPv6 host") if p == h
-        hosts = hosts + s.byteslice(h, p - h)
+        hosts << s.byteslice(h, p - h)
         p += 1
         term = p < n ? s.getbyte(p) : 0
         raise_bad("invalid URI: unexpected character after the IPv6 host") if term != 0 && term != 58 && term != 47 && term != 63 && term != 44
       else
         h = p
         p += 1 while p < n && s.getbyte(p) != 58 && s.getbyte(p) != 47 && s.getbyte(p) != 63 && s.getbyte(p) != 44
-        hosts = hosts + s.byteslice(h, p - h)
+        hosts << s.byteslice(h, p - h)
         term = p < n ? s.getbyte(p) : 0
       end
       if term == 58
         p += 1
         h = p
         p += 1 while p < n && s.getbyte(p) != 47 && s.getbyte(p) != 63 && s.getbyte(p) != 44
-        ports = ports + s.byteslice(h, p - h)
+        ports << s.byteslice(h, p - h)
         term = p < n ? s.getbyte(p) : 0
       end
       break if term != 44
       p += 1
-      hosts = hosts + ","
-      ports = ports + ","
+      hosts << ","
+      ports << ","
     end
     set("host", decode(hosts, "host")) if hosts != ""
     set("port", decode(ports, "port")) if ports != ""
@@ -268,7 +269,7 @@ class PgConnInfo
     while i < n && raw.getbyte(i) != 32
       b = raw.getbyte(i)
       if b != 37
-        out = out + raw.byteslice(i, 1).b
+        out << b
         i += 1
         next
       end
@@ -276,7 +277,7 @@ class PgConnInfo
       lo = i + 2 < n ? hex(raw.getbyte(i + 2)) : -1
       raise_bad("invalid URI: bad percent-encoding in the " + what) if hi < 0 || lo < 0
       raise_bad("invalid URI: %00 in the " + what) if hi == 0 && lo == 0
-      out = out + [hi * 16 + lo].pack("C")
+      out << (hi * 16 + lo)
       i += 3
     end
     i += 1 while i < n && raw.getbyte(i) == 32

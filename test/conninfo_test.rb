@@ -106,6 +106,8 @@ leaks = [
   "postgresql://h/d?password=MARKA&MARKB=a%00b", "invalid URI query parameter at offset",
   "postgresql://u:MARKA?MARKB=1", "invalid URI query parameter at offset",
   "postgresql://h/d?password=MARKA&ssl=MARKB", "invalid URI query parameter at offset",
+  "requiressl=1\0MARKA", "a NUL byte in requiressl",
+  "postgresql://h/d?requiressl=1\0MARKA", "a NUL byte in requiressl",
 ]
 i = 0
 while i < leaks.length
@@ -119,3 +121,43 @@ while i < leaks.length
   i += 2
 end
 ci_check("raw_nul_rejected", ci_parse("host=a\0b") == "error" && ci_parse("host=ab") == "host=[ab]")
+
+# requiressl is checked as given, before it becomes sslmode=require.
+ci_check("nul_after_alias_rejected", ci_parse("requiressl=1\0tail") == "error" &&
+  ci_parse("requiressl=1") == "sslmode=[require]" && ci_parse("requiressl=0") == "sslmode=[prefer]")
+
+# -- a long value parses in linear time ------------------------------------
+
+# A key=value string and a URI with values of about n bytes: plain,
+# escaped, percent-encoded, and a list of n / 2 hosts. String#+ per
+# byte made 64 KiB cost about 2 GiB of copying.
+def ci_long(n)
+  ["options=" + ("a" * n) + " application_name='" + ("b\\'" * (n / 3)) + "'",
+    "postgresql://" + ("h," * (n / 2)) + "h/d?options=" + ("c%41" * (n / 4))]
+end
+
+# CPU seconds for the best of 5 parses of both, so other processes and
+# a collection in one run don't count.
+def ci_seconds(inputs)
+  best = 1000.0
+  k = 0
+  while k < 5
+    t0 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+    PG.parse_conninfo(inputs[0])
+    PG.parse_conninfo(inputs[1])
+    t = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - t0
+    best = t if t < best
+    k += 1
+  end
+  best
+end
+
+long = ci_long(65536)
+kv = PG.parse_conninfo(long[0])
+uri = PG.parse_conninfo(long[1])
+ci_check("long_values_parse", kv["options"] == "a" * 65536 && kv["application_name"] == "b'" * 21845 &&
+  uri["host"].bytesize == 65537 && uri["options"] == "cA" * 16384)
+# 16 times the bytes: about 16 times as long when linear, 256 when quadratic.
+short_s = ci_seconds(ci_long(4096))
+long_s = ci_seconds(long)
+ci_check("long_values_linear", long_s < short_s * 32 + 0.005)

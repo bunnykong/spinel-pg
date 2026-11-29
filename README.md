@@ -126,23 +126,22 @@ The same Conduit API on each stack, in requests per second (higher is better):
 - **Configurations:** Spinel Rails ran 4 OS workers and Tep a single worker. Rails ran two Puma workers with the pg gem.
 - **What this measures:** whole apps, framework included, not the driver alone.
 
-**Against libpq, spinel-pg is behind on reads.** An October build of the same Spinel Rails app on libpq served 1.5–2.8 times as many requests on the six reads measured cleanly. On each of them it sent as many SQL statements as spinel-pg, or more.
+**Against libpq, the gap is in the app build, not the driver.** A quiet-host rerun held one Spinel Rails build fixed, with the same Roundhouse, Spinel and emitted app, and swapped only spinel-pg. It also ran an October build of the same app on libpq. Requests per second, median of two rounds:
 
-| Workload | spinel-pg | libpq | libpq ÷ spinel-pg |
+| Workload | spinel-pg main | Row-decoding branch | October build on libpq |
 | --- | ---: | ---: | ---: |
-| `list_anonymous` | 2,571 | 5,209 | 2.03× |
-| `list_signed_in` | 2,352 | 4,726 | 2.01× |
-| `list_by_tag` | 2,560 | 7,053 | 2.76× |
-| `feed` | 2,021 | 3,092 | 1.53× |
-| `article` | 4,359 | 7,254 | 1.66× |
-| `comments` | 6,319 | 9,216 | 1.46× |
-| `tags` | 7,023 | 6,198 | host loaded, rerun pending |
-| `favorite_toggle` | 3,331 | 2,853 | host loaded, rerun pending |
-| `create_article` | 3,236 | 3,461 | host loaded, rerun pending |
+| `list_anonymous` | 2,626 | 2,776 | 5,272 |
+| `list_signed_in` | 2,403 | 2,524 | 4,936 |
+| `list_by_tag` | 2,639 | 2,753 | 7,160 |
+| `feed` | 2,050 | 2,127 | 3,189 |
+| `article` | 4,370 | 4,535 | 7,308 |
+| `comments` | 6,353 | 6,815 | 13,121 |
+| `tags` | 7,003 | 6,972 | 6,411 |
 
-- **Rerun pending:** the libpq runs of the last three workloads ran at host load 15–21, against 3–7 for every run in these tables.
-- **Not yet a driver measurement:** the two app builds differ, so this points at row decoding without measuring the driver alone. [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) tracks a driver-only benchmark and the fix.
-- **Snails and Tep don't isolate it either:** their libpq builds are earlier rounds of those apps, with different SQL.
+- **The driver's share:** the row-decoding branch for [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) lifts the app's reads by 4–7%, and lowers its peak memory.
+- **The app build's share:** the October build on libpq serves 1.6–2.7× the reads, even while sending as many SQL statements or more. That gap comes from what changed in the emitted app.
+- **The driver alone:** in a single program running the same queries, the row-decoding branch is 7–12% faster than a libpq shim on a 20-row list and 20–23% faster on a 500-row scan.
+- **Conditions:** PostgreSQL 17, each app limited to 2 CPUs and 1 GiB, 16 virtual users, and host load under 7. Writes vary too much between rounds to compare.
 
 ## Principles
 

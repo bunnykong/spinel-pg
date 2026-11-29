@@ -37,7 +37,11 @@ end
 
 # PATH's directories as the shell searches them: an empty entry is the current directory.
 def path_dirs
-  (ENV["PATH"] || "").split(File::PATH_SEPARATOR, -1).map { |dir| dir.empty? ? Dir.pwd : dir }
+  path = ENV["PATH"]
+  return [] if path.nil?
+  return [Dir.pwd] if path.empty?
+
+  path.split(File::PATH_SEPARATOR, -1).map { |dir| dir.empty? ? Dir.pwd : dir }
 end
 
 def find_executable(name)

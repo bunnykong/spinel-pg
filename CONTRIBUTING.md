@@ -44,7 +44,7 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 ```sh
 (
   dir=$(mktemp -d)
-  trap 'pg_ctl -D "$dir/data" stop -m fast >/dev/null 2>&1; pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"' EXIT
+  trap 'pg_ctl -D "$dir/data" stop -m fast >/dev/null 2>&1 || :; pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"' EXIT
   initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test >/dev/null &&
     pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
     env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \

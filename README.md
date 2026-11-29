@@ -127,7 +127,7 @@ The same Conduit API on each stack, in requests per second (higher is better):
 - **Configurations:** Spinel Rails ran 4 OS workers and Tep a single worker. Rails ran two Puma workers with the pg gem.
 - **What this measures:** whole apps, framework included, not the driver alone.
 
-**Against libpq, most of the gap is in the app's runtime, not the driver.** A quiet-host rerun held one Spinel Rails build fixed, with the same Roundhouse, Spinel and emitted app, and swapped only spinel-pg. It also ran an October build of the same app on libpq. Requests per second, median of two rounds:
+**Against libpq, the app's JSON rendering accounts for 37–60% of the list-read gap.** A quiet-host rerun held one Spinel Rails build fixed, with the same Roundhouse, Spinel and emitted app, and swapped only spinel-pg. It also ran an October build of the same app on libpq. Requests per second, median of two rounds:
 
 | Workload | spinel-pg main | Row decoding, #27 | October build on libpq |
 | --- | ---: | ---: | ---: |
@@ -140,7 +140,7 @@ The same Conduit API on each stack, in requests per second (higher is better):
 | `tags` | 7,003 | 6,972 | 6,411 |
 
 - **The driver's share:** single-pass row decoding ([#27](https://github.com/roundhouse-rb/spinel-pg/pull/27), merged) lifts the app's reads by 4–7%, and lowers its peak memory.
-- **The app's share:** the October build on libpq serves 1.6–2.7× the reads, even while sending as many SQL statements or more. With everything else held fixed, giving today's emitted app Spinel's C `JSON.generate` for its JSON rendering lifts the four list reads by 49%. Most of what remains tracks the statements per request and the app runtime's statement caching, which prepares each statement on its first use. No run has put libpq under today's app build yet, so the driver's share of that remainder isn't measured.
+- **The app's share:** on six of the seven reads, the October build on libpq serves 1.6–2.7× the requests, even while sending as many SQL statements or more; on `tags` it serves 0.92×. A second quiet-host run held everything else fixed and gave today's emitted app Spinel's C `JSON.generate` for its JSON rendering. That closed 37–60% of the gap on the four list reads. What remains tracks the statements per request, and the app's runtime prepares each statement on its first use. No run has put libpq under today's app build yet, so the driver's share of the remainder isn't measured.
 - **The driver alone:** in a single program running the same queries, #27's decoding is 7–12% faster than a libpq shim on a 20-row list and 20–23% faster on a 500-row scan.
 - **Conditions:** PostgreSQL 17, each app limited to 2 CPUs and 1 GiB, 16 virtual users, and host load under 7. Writes vary too much between rounds to compare.
 

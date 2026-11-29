@@ -239,6 +239,8 @@ res = c.exec("SELECT FROM generate_series(1, 2)")
 ds_check("zero_col_datarow", res.nfields == 0 && res.ntuples == 2 && res.cmd_tag == "SELECT 2")
 
 # --- 7. Non-ASCII UTF-8 parameters & SQL via single-buffer exec_params --------
+# Expected wire bytes are hardcoded from the PostgreSQL v3 message format
+# (independent of PgWire) so Parse/Bind length regressions fail this test.
 utf_sql = "SELECT $1, '" + "é" * 70 + "'"
 utf_val = "日本語" * 30
 t = ChunkTransport.new([
@@ -251,8 +253,10 @@ c.connect!
 from = t.written.bytesize
 res = c.exec_params(utf_sql, [utf_val, nil, 42])
 sent = t.written.byteslice(from, t.written.bytesize - from)
-want = (PgWire.parse("", utf_sql) + PgWire.bind("", "", [utf_val, nil, 42]) +
-        PgWire.describe("P", "") + PgWire.execute("", 0) + PgWire.sync).b
+want = ["50000000a100"].pack("H*") + utf_sql.b + ["000000"].pack("H*") +
+       ["42000001280000000000030000010e"].pack("H*") + utf_val.b +
+       ["ffffffff0000000234320000"].pack("H*") +
+       ["44000000065000450000000900000000005300000004"].pack("H*")
 ds_check("utf8_single_buf_wire",
          sent == want && res.getvalue(0, 0) == utf_val &&
          utf_sql.encoding.to_s == "UTF-8" && utf_val.encoding.to_s == "UTF-8")

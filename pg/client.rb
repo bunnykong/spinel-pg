@@ -252,31 +252,39 @@ class PgClientCore
   end
 
   # Write a COPY refusal frame (CopyFail or CopyDone). If the write fails after
-  # a terminal server error (FATAL/PANIC) was already read into @parser along
-  # with CopyInResponse/CopyBothResponse, preserve that diagnostic while still
-  # marking the connection lost and without reading more bytes.
-  def write_copy_refusal(data)
+  # a server error was already read into @parser alongside CopyInResponse or
+  # CopyBothResponse, prefer a complete buffered terminal error (FATAL/PANIC),
+  # then a complete buffered real query error (ignoring a reply to our own
+  # CopyFail), before falling back to PG::ConnectionBad — always marking the
+  # connection lost and without reading more bytes.
+  def write_copy_refusal(data, marker = "")
     if @lost
       raise_connection_bad("pg: connection is closed")
     end
     if @t.write(data) < 0
-      fatal_body = buffered_session_ending_error
+      err_body = buffered_copy_write_error(marker)
       lost!
-      if fatal_body != ""
-        raise_error(fatal_body)
+      if err_body != ""
+        raise_error(err_body)
       end
       raise_connection_bad("pg: connection lost")
     end
   end
 
-  def buffered_session_ending_error
+  def buffered_copy_write_error(marker)
+    query_err = ""
     while @parser.try_next
       m = @parser.msg
-      if m.kind == "E" && session_ending?(m.body)
-        return m.body
+      if m.kind == "E"
+        if session_ending?(m.body)
+          return m.body
+        end
+        if query_err == "" && !copy_fail_error?(m.body, marker)
+          query_err = m.body
+        end
       end
     end
-    ""
+    query_err
   end
 
   def lost!
@@ -556,7 +564,7 @@ class PgClientCore
         if extended
           reply = reply + PgWire.sync + PgWire.close("P", "") + PgWire.sync
         end
-        write_copy_refusal(reply)
+        write_copy_refusal(reply, marker)
         copy_fail_marker = marker
         if extended
           close_state = 1

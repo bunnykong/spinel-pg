@@ -384,6 +384,27 @@ end
 copy_check("copy_in_spoofed_57014_no_r", ok && c.transaction_status == PG::PQTRANS_IDLE &&
                                          copy_three_selects(c, PG::PQTRANS_IDLE))
 
+# 57014 carrying the current per-op marker but a non-CopyGetData routine still raises
+# PG::QueryCanceled, testing the routine guard independently of the marker check.
+spoof_marker_wrong_r = copy_err_msg_r(
+  "ERROR", "57014",
+  "COPY from stdin failed: COPY FROM STDIN is not supported [" + copy_fail_marker(1) + "]",
+  "exec_stmt_raise"
+)
+t = copy_transport([EXT_HEAD + COPY_IN + spoof_marker_wrong_r + copy_ready("I") + copy_ready("I") +
+                    CLOSE_COMPLETE + copy_ready("I"),
+                    THREE_IDLE])
+c = copy_client(t)
+ok = false
+begin
+  c.exec_params("COPY t_spoof FROM STDIN", [])
+rescue PG::QueryCanceled => e
+  ok = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57014" &&
+       e.result.error_field(PG::PG_DIAG_SOURCE_FUNCTION) == "exec_stmt_raise"
+end
+copy_check("copy_in_spoofed_57014_marker_wrong_r", ok && c.transaction_status == PG::PQTRANS_IDLE &&
+                                                   copy_three_selects(c, PG::PQTRANS_IDLE))
+
 # Genuine CopyFail reply with R omitted (e.g., proxy) carrying our per-op marker
 # raises PG::FeatureNotSupported with unchanged public message.
 t = copy_transport([EXT_HEAD + COPY_IN + copy_fail_err_no_r(1) + copy_ready("I") +
@@ -837,16 +858,86 @@ rescue PG::ConnectionBad => e
 end
 copy_check("copy_in_write_fails_truncated_fatal", wf_trunc)
 
-# Non-terminal ERROR buffered alongside CopyInResponse without FATAL/PANIC still raises PG::ConnectionBad.
+# Complete buffered real query error (e.g., statement trigger P0001) alongside
+# CopyInResponse is preserved when CopyFail write fails, while marking the
+# connection lost and without reading more bytes.
 t = copy_transport([COPY_IN + TRIG_ERR + copy_ready("I")])
 c = copy_client(t)
 t.fail_write_on(3)
-wf_nonfatal = false
+wf_query_err = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::ServerError => e
+  wf_query_err = e.class.to_s == "PG::ServerError" &&
+                 e.result.error_field(PG::PG_DIAG_SQLSTATE) == "P0001" &&
+                 t.writes == 3 && t.reads == 2 &&
+                 !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+after_query_err_closed = false
+begin
+  c.exec("SELECT 1")
+rescue PG::ConnectionBad => e
+  after_query_err_closed = e.message == "pg: connection is closed" && t.writes == 3
+end
+copy_check("copy_in_write_fails_buffered_query_error", wf_query_err && after_query_err_closed)
+
+# Terminal error (FATAL) wins over an earlier buffered real query error (P0001).
+t = copy_transport([COPY_IN + TRIG_ERR + fatal_shutdown])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_fatal_over_query = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::AdminShutdown => e
+  wf_fatal_over_query = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57P01" &&
+                        t.writes == 3 && t.reads == 2 &&
+                        !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_in_write_fails_fatal_beats_query_error", wf_fatal_over_query)
+
+# A buffered 57014 reply matching our own CopyFail marker is ignored on write
+# failure, keeping PG::ConnectionBad.
+t = copy_transport([COPY_IN + copy_fail_err(1) + copy_ready("I")])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_own_copy_fail = false
 begin
   c.exec("COPY t FROM STDIN")
 rescue PG::ConnectionBad => e
-  wf_nonfatal = e.message == "pg: connection lost" &&
-                t.writes == 3 && t.reads == 2 &&
-                !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+  wf_own_copy_fail = e.message == "pg: connection lost" &&
+                     t.writes == 3 && t.reads == 2 &&
+                     !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
 end
-copy_check("copy_in_write_fails_nonfatal_buffered", wf_nonfatal)
+copy_check("copy_in_write_fails_ignores_own_copy_fail", wf_own_copy_fail)
+
+# Truncated real query error in the buffer: do not read more bytes; raise PG::ConnectionBad.
+half_trig = TRIG_ERR.bytesize / 2
+t = copy_transport([COPY_IN + TRIG_ERR.byteslice(0, half_trig),
+                    TRIG_ERR.byteslice(half_trig, TRIG_ERR.bytesize - half_trig) + copy_ready("I")])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_trunc_query = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::ConnectionBad => e
+  wf_trunc_query = e.message == "pg: connection lost" &&
+                   t.writes == 3 && t.reads == 2 &&
+                   !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_in_write_fails_truncated_query_error", wf_trunc_query)
+
+# Complete buffered real query error alongside CopyBothResponse is preserved on CopyDone write failure.
+wal_err = copy_err_msg("ERROR", "58P01", "requested WAL segment has already been removed")
+t = copy_transport([COPY_BOTH + copy_msg("d", "x") + wal_err + copy_ready("I")])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_both_query = false
+begin
+  c.exec("START_REPLICATION 0/0")
+rescue PG::ServerError => e
+  wf_both_query = e.class.to_s == "PG::ServerError" &&
+                  e.result.error_field(PG::PG_DIAG_SQLSTATE) == "58P01" &&
+                  t.writes == 3 && t.reads == 2 &&
+                  !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_both_write_fails_buffered_query_error", wf_both_query)

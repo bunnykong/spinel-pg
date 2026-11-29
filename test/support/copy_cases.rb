@@ -271,13 +271,15 @@ def run_live_copy(client)
   # COPY FROM STDIN inside a transaction sends CopyFail, aborting the transaction (PQTRANS_INERROR).
   client.exec("BEGIN")
   ok = live_copy_refused("pg: COPY FROM STDIN is not supported") { client.exec("COPY copy_items FROM STDIN") }
+  st_after = client.transaction_status
   aborted = false
   begin
     client.exec("SELECT 1")
   rescue PG::InFailedSqlTransaction
     aborted = true
   end
-  live_copy_check("tx_exec_copy_in", ok && client.transaction_status == PG::PQTRANS_INERROR && aborted)
+  live_copy_check("tx_exec_copy_in", ok && st_after == PG::PQTRANS_INERROR &&
+                                     client.transaction_status == PG::PQTRANS_INERROR && aborted)
   client.exec("ROLLBACK")
   live_copy_check("tx_exec_copy_in_recover", client.transaction_status == PG::PQTRANS_IDLE &&
                                              live_copy_three_followups(client, PG::PQTRANS_IDLE))

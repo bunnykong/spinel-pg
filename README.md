@@ -34,6 +34,39 @@ conn.transaction_status   # => PG::PQTRANS_IDLE (or _INTRANS, _INERROR)
 A host that starts with `/` is the directory of the server's unix socket,
 as in libpq: `PG.connect("/tmp", 5432, ...)` opens `/tmp/.s.PGSQL.5432`.
 
+## Connection strings
+
+`PG.parse_conninfo` reads a `postgres://` or `postgresql://` URI, or a
+libpq `key=value` string, as libpq 18's `PQconninfoParse` does. Like
+that function it reads no environment and fills in no defaults:
+
+```ruby
+info = PG.parse_conninfo("postgresql://app:p%2Bw@[::1]:5433/app?application_name=web")
+info["password"]   # => "p+w"   (nil when not given)
+info["host"]       # => "::1"
+info.keys          # => ["user", "password", "dbname", "host", "port", "application_name"]
+info.inspect       # => #<PgConnInfo user="app" password=[redacted] ...>
+```
+
+- URIs are percent-decoded once, so `%2B` is `+` and a literal `+` stays
+  `+`. `%00` is refused, and so is a raw space inside a part (libpq 17
+  and later drop the ones around it). Userinfo ends at the first `@`, so
+  encode an `@` in a password as `%40`.
+- `[::1]` brackets an IPv6 host. A host such as `?host=/var/run/postgresql`
+  names a unix socket directory, and any libpq keyword can be passed as a
+  query parameter. `ssl=true` means `sslmode=require`, as in libpq.
+- In `key=value` strings, values may be single-quoted, and a backslash
+  escapes the next character.
+- An unknown keyword raises `PG::ConnectionBad`, as libpq refuses it.
+  Messages name a known keyword or the part of the URI, never a value.
+  An unknown keyword or a malformed pair is given by its offset, in
+  `key=value` strings and URI query parameters alike: a password's
+  unquoted space, or raw `&` and `=`, makes its tail read as a keyword. `inspect` and `pretty_print` redact the
+  password, `sslpassword`, the SCRAM keys and `oauth_client_secret`.
+
+`test/support/conninfo_cases.rb` holds 100 inputs with libpq's answers;
+`test/conninfo_test.rb` checks this parser against them on both runtimes.
+
 `ftype(column)` reports the PostgreSQL type OID from the result's
 RowDescription, including zero-row results. Column indexes are zero-based.
 Compatibility covers Integer indexes in the signed 32-bit range; within
@@ -168,6 +201,9 @@ The command-status and tuple-count cases in `test/support/cmd_tuples_cases.rb`
 also run through the pg gem: require that file and call
 `run_live_cmd_tuples(connection, copy_path, false)` against a disposable
 UTF8/C-locale database for direct comparison with `live_cmd_tuples_test.rb`.
+
+`ruby test/support/conninfo_oracle.rb` checks the expectations in
+`test/support/conninfo_cases.rb` against libpq itself through the pg gem.
 
 The structured-error cases in `test/support/error_cases.rb` also run through
 the pg gem: require that file and call `run_live_errors(connection, true)`

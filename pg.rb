@@ -12,6 +12,7 @@ require "pg/scram"
 require "pg/client"
 require "pg/sock"
 require "pg/connection"
+require "pg/conninfo"
 
 module PG
   def self.connect(host, port, database, user, password)

@@ -1,0 +1,273 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Run the spinel-pg test suite against PostgreSQL 18 and 17 plus CRuby parity
+# lanes, and print one Markdown summary table on stdout.
+#
+# Environment overrides:
+#   PG18_BIN     Directory containing PostgreSQL 18 initdb/pg_ctl/postgres
+#   PG17_BIN     Directory containing PostgreSQL 17 initdb/pg_ctl/postgres
+#   PG_VERSIONS  Comma-separated major versions to run (default: "18,17")
+#   SPIN         Path to the `spin` executable (default: `spin` on PATH)
+#   RUBY         Path to the CRuby executable (default: current Ruby)
+
+require "open3"
+require "rbconfig"
+require "shellwords"
+require "tmpdir"
+
+ROOT = File.expand_path("..", __dir__)
+REQUIRED_PG_BINS = %w[initdb pg_ctl postgres].freeze
+
+def usage
+  puts <<~USAGE
+    Usage: script/matrix [--versions 18,17]
+
+    Runs `spin test` against PostgreSQL 18 and 17 and runs the non-live CRuby
+    parity lanes (default and --enable-frozen-string-literal), then prints a
+    Markdown summary table on stdout.
+
+    Environment variables:
+      PG18_BIN, PG17_BIN  Override PostgreSQL binary directory for that major version
+      PG_VERSIONS         Comma-separated major versions (default: 18,17)
+      SPIN                Path to spin binary (default: spin on PATH)
+      RUBY                Path to CRuby binary (default: current Ruby)
+  USAGE
+end
+
+def find_executable(name)
+  if name.include?(File::SEPARATOR)
+    expanded = File.expand_path(name)
+    return expanded if File.executable?(expanded) && !File.directory?(expanded)
+
+    return nil
+  end
+
+  (ENV["PATH"] || "").split(File::PATH_SEPARATOR).each do |dir|
+    next if dir.empty?
+
+    candidate = File.join(dir, name)
+    return candidate if File.executable?(candidate) && !File.directory?(candidate)
+  end
+  nil
+end
+
+def pg_version_in(dir)
+  return nil unless dir && !dir.empty? && File.directory?(dir)
+  return nil unless REQUIRED_PG_BINS.all? { |b| File.executable?(File.join(dir, b)) }
+
+  out, status = Open3.capture2e(File.join(dir, "postgres"), "--version")
+  return nil unless status.success?
+
+  out[/\b(\d+(?:\.\d+|beta\d+|rc\d+))\b/, 1]
+end
+
+def major_of(version)
+  version.to_s[/\A(\d+)/, 1]
+end
+
+def find_pg_bin(major)
+  env_key = "PG#{major}_BIN"
+  if ENV.key?(env_key) && !ENV[env_key].empty?
+    dir = File.expand_path(ENV[env_key])
+    ver = pg_version_in(dir)
+    if ver && major_of(ver) == major.to_s
+      return [dir, ver, nil]
+    end
+    detail = ver ? "found PostgreSQL #{ver}, expected #{major}" : "missing initdb/pg_ctl/postgres"
+    return [nil, nil, "#{env_key}=#{dir} is invalid (#{detail})"]
+  end
+
+  candidates = [
+    "/opt/homebrew/opt/postgresql@#{major}/bin",
+    "/usr/local/opt/postgresql@#{major}/bin",
+    "/usr/lib/postgresql/#{major}/bin",
+    "/usr/pgsql-#{major}/bin"
+  ]
+  (ENV["PATH"] || "").split(File::PATH_SEPARATOR).each do |dir|
+    candidates << dir unless dir.empty? || candidates.include?(dir)
+  end
+
+  candidates.each do |dir|
+    ver = pg_version_in(dir)
+    return [dir, ver, nil] if ver && major_of(ver) == major.to_s
+  end
+
+  hint = "install postgresql@#{major} / postgresql-#{major}, set #{env_key}=/path/to/pg#{major}/bin, or pass --versions"
+  [nil, nil, "PostgreSQL #{major} not found (#{hint})"]
+end
+
+def resolve_spin
+  raw = ENV["SPIN"] && !ENV["SPIN"].empty? ? ENV["SPIN"] : "spin"
+  path = find_executable(raw)
+  unless path
+    warn "error: `#{raw}` not found on PATH (build matz/spinel or set SPIN=/path/to/bin/spin)"
+    exit 1
+  end
+  out, status = Open3.capture2e(path, "--version")
+  unless status.success?
+    warn "error: `#{path} --version` failed:\n#{out}"
+    exit 1
+  end
+  sha = out[/\(([0-9a-f]{7,40})\)/, 1] || out.strip
+  [path, sha]
+end
+
+def resolve_ruby
+  raw = ENV["RUBY"] && !ENV["RUBY"].empty? ? ENV["RUBY"] : RbConfig.ruby
+  path = find_executable(raw)
+  unless path
+    warn "error: `#{raw}` not found (set RUBY=/path/to/ruby)"
+    exit 1
+  end
+  out, status = Open3.capture2e(path, "-e", "print RUBY_VERSION")
+  unless status.success?
+    warn "error: `#{path}` failed to report RUBY_VERSION:\n#{out}"
+    exit 1
+  end
+  [path, out.strip]
+end
+
+def with_tool_shims(pg_bin, ruby_bin)
+  Dir.mktmpdir("spinel-pg-matrix-") do |shim_dir|
+    tools = { "ruby" => ruby_bin }
+    REQUIRED_PG_BINS.each { |name| tools[name] = File.join(pg_bin, name) }
+    tools.each do |name, target|
+      path = File.join(shim_dir, name)
+      File.write(path, "#!/bin/sh\nexec #{Shellwords.escape(target)} \"$@\"\n")
+      File.chmod(0o755, path)
+    end
+    yield shim_dir
+  end
+end
+
+# Every inherited PG* variable is cleared in the child, so no libpq setting
+# from the caller's shell (PGSSLMODE, PGHOST, ...) reaches the tests.
+def cleared_pg_env
+  ENV.keys.grep(/\APG/).to_h { |k| [k, nil] }
+end
+
+def child_env_for(shim_dir, spin_bin)
+  env = cleared_pg_env
+  parts = [shim_dir, File.dirname(spin_bin)]
+  parts.concat((ENV["PATH"] || "").split(File::PATH_SEPARATOR))
+  env["PATH"] = parts.reject(&:empty?).uniq.join(File::PATH_SEPARATOR)
+  env
+end
+
+def run_spin_suite(pg_bin, pg_ver, spin_bin, ruby_bin)
+  warn "==> Running `spin test` against PostgreSQL #{pg_ver} (#{pg_bin})"
+  out, status = with_tool_shims(pg_bin, ruby_bin) do |shim_dir|
+    env = child_env_for(shim_dir, spin_bin)
+    Open3.capture2e(env, spin_bin, "test", chdir: ROOT)
+  end
+
+  ok_count = out.scan(/^ok\s+/).length
+  fail_count = out.scan(/^FAIL\s+/).length
+  if out =~ /^(\d+)\/(\d+)\s+passed\s*$/
+    passed = Regexp.last_match(1).to_i
+    total = Regexp.last_match(2).to_i
+    failed = total - passed
+  else
+    passed = ok_count
+    failed = fail_count
+  end
+  failed = 1 if !status.success? && failed == 0
+
+  if failed > 0
+    warn out
+  else
+    warn "    PostgreSQL #{pg_ver}: #{passed} passed, #{failed} failed"
+  end
+  [passed, failed]
+end
+
+def run_cruby_parity(ruby_bin)
+  warn "==> Running CRuby parity lanes (#{ruby_bin})"
+  tests = Dir.glob(File.join(ROOT, "test", "*_test.rb")).sort.reject do |path|
+    File.exist?("#{path}.expected")
+  end
+  env = cleared_pg_env
+
+  passed = 0
+  failed = 0
+  tests.each do |path|
+    rel = path.delete_prefix("#{ROOT}/")
+    out_default, st_default = Open3.capture2e(env, ruby_bin, "-I#{ROOT}", path, chdir: ROOT)
+    if st_default.success?
+      passed += 1
+    else
+      failed += 1
+      warn "FAIL #{rel} (CRuby default):\n#{out_default}"
+    end
+
+    out_frozen, st_frozen = Open3.capture2e(env, ruby_bin, "--enable-frozen-string-literal", "-I#{ROOT}", path, chdir: ROOT)
+    if st_frozen.success? && (!st_default.success? || out_frozen == out_default)
+      passed += 1
+    else
+      failed += 1
+      if !st_frozen.success?
+        warn "FAIL #{rel} (CRuby --enable-frozen-string-literal):\n#{out_frozen}"
+      else
+        warn "FAIL #{rel} (CRuby --enable-frozen-string-literal output differed from default)"
+      end
+    end
+  end
+  warn "    CRuby parity: #{passed} passed, #{failed} failed"
+  [passed, failed]
+end
+
+versions_arg = ENV["PG_VERSIONS"] || "18,17"
+i = 0
+while i < ARGV.length
+  case ARGV[i]
+  when "-h", "--help"
+    usage
+    exit 0
+  when "--versions"
+    i += 1
+    versions_arg = ARGV[i] || ""
+  else
+    warn "error: unknown argument #{ARGV[i]}"
+    usage
+    exit 2
+  end
+  i += 1
+end
+
+versions = versions_arg.split(",").map(&:strip).reject(&:empty?)
+if versions.empty?
+  warn "error: no PostgreSQL versions specified"
+  exit 2
+end
+
+spin_bin, spinel_sha = resolve_spin
+ruby_bin, cruby_ver = resolve_ruby
+
+rows = []
+any_problem = false
+
+versions.each do |major|
+  pg_bin, pg_ver, err = find_pg_bin(major)
+  if pg_bin
+    passed, failed = run_spin_suite(pg_bin, pg_ver, spin_bin, ruby_bin)
+    any_problem = true if failed > 0
+    rows << [pg_ver, "`#{spinel_sha}`", cruby_ver, passed.to_s, failed.to_s]
+  else
+    warn "warning: #{err}"
+    any_problem = true
+    rows << ["#{major} (not found)", "`#{spinel_sha}`", cruby_ver, "—", "missing"]
+  end
+end
+
+cruby_passed, cruby_failed = run_cruby_parity(ruby_bin)
+any_problem = true if cruby_failed > 0
+rows << ["— (CRuby parity)", "—", cruby_ver, cruby_passed.to_s, cruby_failed.to_s]
+
+puts "| PostgreSQL | Spinel | CRuby | Passed | Failed |"
+puts "| --- | --- | --- | --- | --- |"
+rows.each do |cols|
+  puts "| #{cols.join(' | ')} |"
+end
+
+exit(any_problem ? 1 : 0)

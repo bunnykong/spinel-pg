@@ -451,7 +451,8 @@ class PgWireParser
 
   # Decode consecutive complete DataRow ('D') frames currently buffered
   # directly into `values` and `nulls`, avoiding PgMsg and body allocations.
-  def drain_data_rows(values, nulls)
+  # Returns the number of rows decoded, or -1 if a buffered DataRow is malformed.
+  def drain_data_rows(expected_cols, values, nulls)
     buf = @buf
     n = buf.bytesize
     pos = @pos
@@ -462,17 +463,19 @@ class PgWireParser
       b2 = buf.getbyte(pos + 3)
       b3 = buf.getbyte(pos + 4)
       if b0 >= 128
-        break
+        return -1
       end
       len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
       if len < 6
-        break
+        return -1
       end
       total = len + 1
       if pos + total > n
         break
       end
-      PgDecode.decode_row_into(buf, pos + 5, values, nulls)
+      if PgDecode.decode_row_into(buf, pos + 5, pos + total, expected_cols, values, nulls) < 0
+        return -1
+      end
       pos = pos + total
       count = count + 1
     end
@@ -617,24 +620,41 @@ module PgDecode
     v
   end
 
-  # Single-pass DataRow decoder starting at byte offset `off` in `buf`:
+  # Single-pass DataRow decoder for the body span `off...frame_end` in `buf`:
   # appends column values directly to `values` ("" for NULL) and 0/1 flags
   # to `nulls` without intermediate per-row arrays or a body slice.
-  def self.decode_row_into(buf, off, values, nulls)
+  # Returns the column count, or -1 if the frame is truncated, overruns
+  # `frame_end`, has trailing bytes, has an invalid negative length, or
+  # disagrees with `expected_cols` (when >= 0).
+  def self.decode_row_into(buf, off, frame_end, expected_cols, values, nulls)
+    if off + 2 > frame_end
+      return -1
+    end
     ncols = (buf.getbyte(off) << 8) | buf.getbyte(off + 1)
+    if expected_cols >= 0 && ncols != expected_cols
+      return -1
+    end
     i = off + 2
     k = 0
     while k < ncols
+      if i + 4 > frame_end
+        return -1
+      end
       b0 = buf.getbyte(i)
       b1 = buf.getbyte(i + 1)
       b2 = buf.getbyte(i + 2)
       b3 = buf.getbyte(i + 3)
       i = i + 4
-      if b0 >= 128
+      if b0 == 255 && b1 == 255 && b2 == 255 && b3 == 255
         values.push("")
         nulls.push(1)
+      elsif b0 >= 128
+        return -1
       else
         len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        if len > frame_end - i
+          return -1
+        end
         if len == 0
           values.push(+"")
         else
@@ -644,6 +664,9 @@ module PgDecode
         nulls.push(0)
       end
       k = k + 1
+    end
+    if i != frame_end
+      return -1
     end
     ncols
   end

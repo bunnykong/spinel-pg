@@ -285,3 +285,50 @@ while ri < reuse_sizes.length
   ri = ri + 1
 end
 ds_check("reusing_read_buffer", reuse_ok)
+
+# --- 9. Malformed DataRow frames fail closed with PG::ConnectionBad ----------
+m_rd = ds_rowdesc(["a"], [25])
+m_good = ds_datarow(["abc"], [0])
+m_cmd = ds_msg("C", "SELECT 2" + PgWire.zero)
+malformed_cases = [
+  m_rd + ds_msg("D", PgWire.be16(1) + PgWire.be32(5) + "x") + m_good + m_cmd + ready,       # column length past frame
+  m_rd + ds_msg("D", PgWire.be16(2) + PgWire.be32(1) + "p" + PgWire.be32(1) + "q") + m_good + m_cmd + ready, # too many cols
+  m_rd + ds_msg("D", PgWire.be16(0)) + m_cmd + ready,                                        # too few cols
+  m_rd + ds_msg("D", PgWire.be16(1) + PgWire.be32(1) + "a" + "Z") + m_cmd + ready,           # trailing bytes
+  m_rd + ds_msg("D", PgWire.be16(1) + PgWire.be32(-2)) + m_cmd + ready,                      # negative length != -1
+  m_rd + ds_msg("D", PgWire.be16(1) + "\x00\x00".b) + m_cmd + ready,                         # truncated column length
+  m_rd + ds_msg("D", "\x00".b) + m_cmd + ready,                                              # truncated ncols header
+  ds_datarow(["orphan"], [0]) + m_cmd + ready                                                # DataRow without RowDescription
+]
+malformed_ok = true
+mi = 0
+while mi < malformed_cases.length
+  mstream = malformed_cases[mi]
+  # Test both buffered drain path (single chunk) and read_msg 'D' path (5-byte chunks)
+  [mstream.bytesize, 5].each do |csz|
+    mchunks = [""]
+    mchunks.delete_at(0)
+    off = 0
+    while off < mstream.bytesize
+      mchunks.push(mstream.byteslice(off, csz))
+      off = off + csz
+    end
+    mc = ds_client(mchunks)
+    raised_bad = false
+    begin
+      mc.exec("SELECT a FROM t")
+    rescue PG::ConnectionBad
+      raised_bad = true
+    end
+    closed_after = false
+    begin
+      mc.exec("SELECT 1")
+    rescue PG::ConnectionBad
+      closed_after = true
+    end
+    ok = raised_bad && !mc.ready? && mc.transaction_status == PG::PQTRANS_UNKNOWN && closed_after
+    malformed_ok = malformed_ok && ok
+  end
+  mi = mi + 1
+end
+ds_check("malformed_datarow_fail_closed", malformed_ok)

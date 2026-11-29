@@ -446,6 +446,7 @@ class PgClientCore
     types = EMPTY_INTS
     values = EMPTY_STRS
     nulls = EMPTY_INTS
+    expected_cols = -1
     row_count = 0
     tag = ""
     err_body = ""
@@ -460,6 +461,7 @@ class PgClientCore
         types = EMPTY_INTS
         values = EMPTY_STRS
         nulls = EMPTY_INTS
+        expected_cols = -1
         row_count = 0
         tag = ""
         complete = false
@@ -474,16 +476,24 @@ class PgClientCore
         nulls = [0]
         nulls.delete_at(0)
         PgDecode.decode_fields_into(m.body, fields, types)
-        row_count = @parser.drain_data_rows(values, nulls)
-      elsif m.kind == "D"
-        if values.equal?(EMPTY_STRS)
-          values = [""]
-          values.delete_at(0)
-          nulls = [0]
-          nulls.delete_at(0)
+        expected_cols = fields.length
+        drained = @parser.drain_data_rows(expected_cols, values, nulls)
+        if drained < 0
+          lost!
+          raise_connection_bad("pg: malformed DataRow message")
         end
-        PgDecode.decode_row_into(m.body, 0, values, nulls)
-        row_count = row_count + 1 + @parser.drain_data_rows(values, nulls)
+        row_count = drained
+      elsif m.kind == "D"
+        if expected_cols < 0 || PgDecode.decode_row_into(m.body, 0, m.body.bytesize, expected_cols, values, nulls) < 0
+          lost!
+          raise_connection_bad("pg: malformed DataRow message")
+        end
+        drained = @parser.drain_data_rows(expected_cols, values, nulls)
+        if drained < 0
+          lost!
+          raise_connection_bad("pg: malformed DataRow message")
+        end
+        row_count = row_count + 1 + drained
       elsif m.kind == "C"
         tag = PgDecode.command_tag(m.body)
         complete = true

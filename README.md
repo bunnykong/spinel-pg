@@ -112,10 +112,11 @@ Server errors no longer match a legacy `rescue RuntimeError`; change those
 handlers to `rescue PG::Error` (or `StandardError` for a general handler).
 An earlier `rescue RuntimeError` will not intercept a later `rescue PG::Error`.
 Bare rescues still catch server errors. A lost connection raises
-`PG::ConnectionBad`, and unsupported COPY commands raise
-`PG::FeatureNotSupported` (with an empty `PgErrorResult`) after draining
-through ReadyForQuery so the connection stays usable; local validation
-failures retain their existing exceptions.
+`PG::ConnectionBad`, and unsupported client-streaming COPY commands drain
+through ReadyForQuery so the connection stays usable, raising
+`PG::FeatureNotSupported` (with an empty `PgErrorResult`) unless a real
+server error arrives instead (which raises its SQLSTATE class); local
+validation failures retain their existing exceptions.
 
 This supplies shared SQLSTATE mapping, not a drop-in Rails adapter. Rails'
 cached-plan check can use `result_error_field` with SQLSTATE `0A000` and
@@ -141,16 +142,16 @@ Unsupported client-streaming `COPY` commands (`COPY ... FROM STDIN` and
 `COPY ... TO STDOUT`) drain through ReadyForQuery and raise
 `PG::FeatureNotSupported` (with an empty `PgErrorResult`), unless a real
 server error arrives instead (which raises its SQLSTATE class). Because
-protocol v3 cannot abort `COPY ... TO STDOUT` from the client, it runs on
-the server before the client discards its stream: raising the exception
-does not undo work that already ran, callers must not retry on the
-assumption that nothing ran, and normal transaction rules decide whether it
-commits (for example `COPY (INSERT ... RETURNING ...) TO STDOUT`,
-`INSERT ...; COPY t TO STDOUT`, `COPY t TO STDOUT; INSERT ...`, or
-`COPY t TO STDOUT; COMMIT`), while an open transaction stays
-`PG::PQTRANS_INTRANS` and can still be rolled back. `COPY ... FROM STDIN`
-is aborted by `CopyFail`, so an open transaction goes to
-`PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
+this client drains `COPY ... TO STDOUT` instead of requesting cancellation
+over a separate connection, the statement runs on the server and its output
+is discarded: raising the exception does not undo work that already ran,
+callers must not retry on the assumption that nothing ran, and normal
+transaction rules decide whether it commits (for example
+`COPY (INSERT ... RETURNING ...) TO STDOUT`, `INSERT ...; COPY t TO STDOUT`,
+`COPY t TO STDOUT; INSERT ...`, or `COPY t TO STDOUT; COMMIT`), while an
+open transaction stays `PG::PQTRANS_INTRANS` and can still be rolled back.
+`COPY ... FROM STDIN` is aborted by `CopyFail`, so an open transaction goes
+to `PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
 
 ## Auth: trust, cleartext, SCRAM-SHA-256
 
@@ -205,7 +206,8 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
   keep the client's existing format, and local errors remain untyped.
 - **MD5 auth**, **TLS/sslmode** (sp_net TLS = matz/spinel#1054),
   **client-streaming COPY** (`COPY ... FROM STDIN` and `COPY ... TO STDOUT`
-  are refused with `PG::FeatureNotSupported` without breaking the session;
+  are refused without breaking the session, raising
+  `PG::FeatureNotSupported` unless a real server error arrives instead;
   server-side file `COPY` is not refused), **LISTEN/NOTIFY**,
   **portals/cursors**, **binary format results**, **connection
   pooling**.

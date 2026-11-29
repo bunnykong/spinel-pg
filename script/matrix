@@ -35,6 +35,11 @@ def usage
   USAGE
 end
 
+# PATH's directories as the shell searches them: an empty entry is the current directory.
+def path_dirs
+  (ENV["PATH"] || "").split(File::PATH_SEPARATOR, -1).map { |dir| dir.empty? ? Dir.pwd : dir }
+end
+
 def find_executable(name)
   if name.include?(File::SEPARATOR)
     expanded = File.expand_path(name)
@@ -43,9 +48,7 @@ def find_executable(name)
     return nil
   end
 
-  (ENV["PATH"] || "").split(File::PATH_SEPARATOR).each do |dir|
-    next if dir.empty?
-
+  path_dirs.each do |dir|
     candidate = File.join(dir, name)
     return File.expand_path(candidate) if File.executable?(candidate) && !File.directory?(candidate)
   end
@@ -84,8 +87,8 @@ def find_pg_bin(major)
     "/usr/lib/postgresql/#{major}/bin",
     "/usr/pgsql-#{major}/bin"
   ]
-  (ENV["PATH"] || "").split(File::PATH_SEPARATOR).each do |dir|
-    candidates << dir unless dir.empty? || candidates.include?(dir)
+  path_dirs.each do |dir|
+    candidates << dir unless candidates.include?(dir)
   end
 
   candidates.each do |dir|
@@ -152,9 +155,9 @@ end
 def child_env_for(shim_dir, spin_bin)
   env = cleared_pg_env
   parts = [shim_dir, File.dirname(spin_bin)]
-  # The suite runs with chdir: ROOT, so relative PATH entries are made absolute first.
-  parts.concat((ENV["PATH"] || "").split(File::PATH_SEPARATOR).map { |dir| dir.empty? ? dir : File.expand_path(dir) })
-  env["PATH"] = parts.reject(&:empty?).uniq.join(File::PATH_SEPARATOR)
+  # The suite runs with chdir: ROOT, so relative and empty PATH entries are made absolute first.
+  parts.concat(path_dirs.map { |dir| File.expand_path(dir) })
+  env["PATH"] = parts.uniq.join(File::PATH_SEPARATOR)
   env
 end
 

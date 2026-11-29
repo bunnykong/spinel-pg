@@ -42,15 +42,17 @@ Install the `pg` gem (precompiled gems bundle libpq 18; check `ruby -rpg -e 'p P
 Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`, and any `*_oracle.rb` scripts). Run them under CRuby **without `-I.`** so `require "pg"` loads the gem instead of `./pg.rb`, against a throwaway UTF-8/C-locale database (`initdb -E UTF8 --locale=C`):
 
 ```sh
-dir=$(mktemp -d)
-initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test &&
-  pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
-  env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
-    'c = PG.connect(port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
-pg_ctl -D "$dir/data" stop -m fast && rm -rf "$dir"
+(
+  dir=$(mktemp -d)
+  trap 'pg_ctl -D "$dir/data" stop -m fast >/dev/null 2>&1; pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"' EXIT
+  initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test >/dev/null &&
+    pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
+    env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
+      'c = PG.connect(port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
+)
 ```
 
-The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The last line stops it whether or not the comparison passed, and removes the directory only once the server has stopped.
+The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The subshell's exit trap stops it whether or not the comparison passed, also under `set -e`, and removes the directory only once no server runs in it.
 
 ## Pull requests
 

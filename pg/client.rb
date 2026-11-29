@@ -251,7 +251,12 @@ class PgClientCore
   def read_msg
     while true
       if @parser.try_next
-        return @parser.msg
+        m = @parser.msg
+        if m.kind.empty?
+          lost!
+          raise_connection_bad("pg: malformed message")
+        end
+        return m
       end
       @parser.detach!
       chunk = @t.read_some(65536)

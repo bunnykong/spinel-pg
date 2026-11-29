@@ -429,6 +429,13 @@ class PgWireParser
       return false
     end
     len = PgWire.read32(@buf, @pos + 1)     # includes itself, not the type byte
+    if len < 4
+      @msg = PgMsg.new("", EMPTY_BIN)
+      @buf = ""
+      @pos = 0
+      @aliased = false
+      return true
+    end
     total = len + 1
     if avail < total
       return false

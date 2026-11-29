@@ -309,6 +309,9 @@ malformed_cases = [
   m_rd + ds_msg("D", PgWire.be16(1) + PgWire.be32(-2)) + m_cmd + ready,                      # negative length != -1
   m_rd + ds_msg("D", PgWire.be16(1) + "\x00\x00".b) + m_cmd + ready,                         # truncated column length
   m_rd + ds_msg("D", "\x00".b) + m_cmd + ready,                                              # truncated ncols header
+  m_rd + "D\x00\x00\x00\x03".b + m_cmd + ready,                                              # invalid DataRow length < 4
+  m_rd + "D\xff\xff\xff\xff".b + m_cmd + ready,                                              # negative DataRow length
+  m_rd + "C\x00\x00\x00\x03".b + ready,                                                      # invalid non-DataRow length < 4
   ds_datarow(["orphan"], [0]) + m_cmd + ready                                                # DataRow without RowDescription
 ]
 malformed_ok = true

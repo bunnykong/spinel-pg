@@ -14,14 +14,35 @@
 # equal non-ASCII bytes in different encodings aren't ==.
 
 module PgWire
+  ZERO = "\x00".b.freeze
+  SYNC_MSG = "S\x00\x00\x00\x04".b.freeze
+  TERMINATE_MSG = "X\x00\x00\x00\x04".b.freeze
+  PORTAL_TAIL = "D\x00\x00\x00\x06P\x00E\x00\x00\x00\x09\x00\x00\x00\x00\x00S\x00\x00\x00\x04".b.freeze
+
   # -- big-endian integer helpers ---------------------------------------
 
+  def self.append_be32(buf, n)
+    buf << ((n >> 24) & 0xff) << ((n >> 16) & 0xff) << ((n >> 8) & 0xff) << (n & 0xff)
+  end
+
+  def self.append_be16(buf, n)
+    buf << ((n >> 8) & 0xff) << (n & 0xff)
+  end
+
+  def self.append_bytes(buf, s)
+    if s.ascii_only?
+      buf << s
+    else
+      buf << s.b
+    end
+  end
+
   def self.be32(n)
-    [(n >> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff].pack("C*")
+    append_be32("".b, n)
   end
 
   def self.be16(n)
-    [(n >> 8) & 0xff, n & 0xff].pack("C*")
+    append_be16("".b, n)
   end
 
   def self.read32(s, i)
@@ -73,62 +94,96 @@ module PgWire
 
   # Simple query.
   def self.query(sql)
-    "Q" + be32(sql.bytesize + 4 + 1) + sql.b + zero
+    buf = "".b
+    buf << 81 # 'Q'
+    append_be32(buf, sql.bytesize + 5)
+    append_bytes(buf, sql)
+    buf << 0
   end
 
   # -- extended query: text parameters, text results ----------------------
   #
-  # Names, SQL and values join the message as bytes (.b): under CRuby a
-  # binary length prefix holding a byte >= 0x80 can't be concatenated
-  # with non-ASCII UTF-8 text (Encoding::CompatibilityError).
+  # Names, SQL and values join the message as bytes (.b when non-ASCII):
+  # under CRuby a binary length prefix holding a byte >= 0x80 can't be
+  # concatenated with non-ASCII UTF-8 text (Encoding::CompatibilityError).
+
+  # Append Parse directly to a mutable binary buffer.
+  def self.append_parse(buf, name, sql)
+    len = 4 + name.bytesize + 1 + sql.bytesize + 1 + 2
+    buf << 80 # 'P'
+    append_be32(buf, len)
+    append_bytes(buf, name)
+    buf << 0
+    append_bytes(buf, sql)
+    buf << 0 << 0 << 0
+  end
 
   # Parse: `sql` becomes statement `name` ("" is the unnamed one). No
   # parameter type OIDs are sent, which asks the server to infer each $n
   # from the SQL (a cast settles one it can't).
   def self.parse(name, sql)
-    body = name.b + zero + sql.b + zero + be16(0)
-    "P" + be32(body.bytesize + 4) + body
+    append_parse("".b, name, sql)
+  end
+
+  # Append Bind directly to a mutable binary buffer, patching the 4-byte
+  # message length in place once all parameters are written.
+  def self.append_bind(buf, portal, statement, params)
+    n = params.length
+    if n > 65535
+      raise "pg: " + n.to_s + " parameters; the protocol allows 65535"
+    end
+    len_pos = buf.bytesize + 1
+    buf << 66 << 0 << 0 << 0 << 0 # 'B' + placeholder length
+    append_bytes(buf, portal)
+    buf << 0
+    append_bytes(buf, statement)
+    buf << 0 << 0 << 0 # 0 parameter format codes (all text)
+    append_be16(buf, n)
+    i = 0
+    while i < n
+      v = params[i]
+      if v.nil?
+        buf << 0xff << 0xff << 0xff << 0xff
+      else
+        s = v.to_s
+        append_be32(buf, s.bytesize)
+        append_bytes(buf, s)
+      end
+      i = i + 1
+    end
+    buf << 0 << 0 # 0 result format codes (all text)
+    len = buf.bytesize - len_pos
+    buf.setbyte(len_pos, (len >> 24) & 0xff)
+    buf.setbyte(len_pos + 1, (len >> 16) & 0xff)
+    buf.setbyte(len_pos + 2, (len >> 8) & 0xff)
+    buf.setbyte(len_pos + 3, len & 0xff)
+    buf
   end
 
   # Bind: portal <- statement, every parameter and result column in text
   # format. A nil parameter is SQL NULL (length -1); "" is an empty
   # value. Non-String parameters go as their to_s, as in the pg gem.
-  # The pieces are joined once at the end: appending to a growing body
-  # copies it per parameter (3 s for 65535 parameters compiled).
   def self.bind(portal, statement, params)
-    n = params.length
-    if n > 65535
-      raise "pg: " + n.to_s + " parameters; the protocol allows 65535"
-    end
-    parts = [""]
-    parts.delete_at(0)
-    parts.push(portal.b + zero + statement.b + zero + be16(0) + be16(n))
-    i = 0
-    while i < n
-      v = params[i]
-      if v.nil?
-        parts.push(be32(-1))
-      else
-        s = v.to_s.b
-        parts.push(be32(s.bytesize))
-        parts.push(s)
-      end
-      i = i + 1
-    end
-    parts.push(be16(0))
-    body = parts.join("").b
-    "B" + be32(body.bytesize + 4) + body
+    append_bind("".b, portal, statement, params)
   end
 
   # Describe / Close: target "S" is a prepared statement, "P" a portal.
   def self.describe(target, name)
-    body = target + name.b + zero
-    "D" + be32(body.bytesize + 4) + body
+    buf = "".b
+    buf << 68 # 'D'
+    append_be32(buf, 4 + target.bytesize + name.bytesize + 1)
+    append_bytes(buf, target)
+    append_bytes(buf, name)
+    buf << 0
   end
 
   def self.close(target, name)
-    body = target + name.b + zero
-    "C" + be32(body.bytesize + 4) + body
+    buf = "".b
+    buf << 67 # 'C'
+    append_be32(buf, 4 + target.bytesize + name.bytesize + 1)
+    append_bytes(buf, target)
+    append_bytes(buf, name)
+    buf << 0
   end
 
   # Execute: max_rows 0 runs the portal to completion. Anything outside
@@ -138,22 +193,26 @@ module PgWire
     if max_rows < 0 || max_rows > 2147483647
       raise "pg: max_rows " + max_rows.to_s + " is outside 0..2147483647"
     end
-    body = portal.b + zero + be32(max_rows)
-    "E" + be32(body.bytesize + 4) + body
+    buf = "".b
+    buf << 69 # 'E'
+    append_be32(buf, 4 + portal.bytesize + 1 + 4)
+    append_bytes(buf, portal)
+    buf << 0
+    append_be32(buf, max_rows)
   end
 
   # Sync ends the cycle: the server answers ReadyForQuery, and after an
   # error it skips everything up to here first.
   def self.sync
-    "S" + be32(4)
+    SYNC_MSG
   end
 
   def self.terminate
-    "X" + be32(4)
+    TERMINATE_MSG
   end
 
   def self.zero
-    [0].pack("C*")
+    ZERO
   end
 
   # Format an arbitrary value as a UTF-8 string for inspect output without
@@ -235,6 +294,7 @@ class PgWireParser
     @buf = ""
     @pos = 0
     @msg = PgMsg.new("", "")
+    @aliased = false
   end
 
   def inspect
@@ -251,8 +311,39 @@ class PgWireParser
     q.text(inspect)
   end
 
+  EMPTY_BIN = "".b.freeze
+
   def feed(data)
-    @buf = @buf + data
+    n = @buf.bytesize
+    if @pos >= n
+      @buf = data
+      @pos = 0
+      @aliased = data.bytesize > 0
+    elsif data.bytesize > 0
+      if @pos > 0
+        @buf = @buf.byteslice(@pos, n - @pos) + data
+        @pos = 0
+      else
+        @buf = @buf + data
+      end
+      @aliased = false
+    end
+    @buf
+  end
+
+  # Copy any unread tail out of the last fed buffer before the transport
+  # can overwrite a reused read buffer. Zero-copy when drained or already owned.
+  def detach!
+    return nil unless @aliased
+    n = @buf.bytesize
+    if @pos >= n
+      @buf = ""
+    else
+      @buf = @buf.byteslice(@pos, n - @pos)
+    end
+    @pos = 0
+    @aliased = false
+    nil
   end
 
   def buffered_bytes
@@ -273,10 +364,11 @@ class PgWireParser
   def compact!
     if @buf.nil? || @pos.nil? || @pos >= @buf.bytesize
       @buf = ""
-    elsif @pos > 0
+    elsif @pos > 0 || @aliased
       @buf = @buf.byteslice(@pos, @buf.bytesize - @pos)
     end
     @pos = 0
+    @aliased = false
     @msg = PgMsg.new("", "")
     nil
   end
@@ -285,29 +377,128 @@ class PgWireParser
   def clear!
     @buf = ""
     @pos = 0
+    @aliased = false
     @msg = PgMsg.new("", "")
     nil
   end
 
+  def kind_for_byte(b)
+    if b == 68
+      "D"
+    elsif b == 84
+      "T"
+    elsif b == 67
+      "C"
+    elsif b == 90
+      "Z"
+    elsif b == 49
+      "1"
+    elsif b == 50
+      "2"
+    elsif b == 51
+      "3"
+    elsif b == 110
+      "n"
+    elsif b == 69
+      "E"
+    elsif b == 78
+      "N"
+    elsif b == 83
+      "S"
+    elsif b == 82
+      "R"
+    elsif b == 75
+      "K"
+    elsif b == 73
+      "I"
+    elsif b == 116
+      "t"
+    elsif b == 115
+      "s"
+    elsif b == 65
+      "A"
+    else
+      @buf.byteslice(@pos, 1)
+    end
+  end
+
   def try_next
-    avail = @buf.bytesize - @pos
+    n = @buf.bytesize
+    avail = n - @pos
     if avail < 5
       return false
     end
     len = PgWire.read32(@buf, @pos + 1)     # includes itself, not the type byte
+    if len < 4
+      @msg = PgMsg.new("", EMPTY_BIN)
+      @buf = ""
+      @pos = 0
+      @aliased = false
+      return true
+    end
     total = len + 1
     if avail < total
       return false
     end
-    kind = @buf.byteslice(@pos, 1)
-    body = @buf.byteslice(@pos + 5, total - 5)
+    kind = kind_for_byte(@buf.getbyte(@pos))
+    body = total == 5 ? EMPTY_BIN : @buf.byteslice(@pos + 5, total - 5)
     @msg = PgMsg.new(kind, body)
     @pos = @pos + total
-    if @pos >= 4096
-      @buf = @buf.byteslice(@pos, @buf.bytesize - @pos)
+    if @pos == n
+      @buf = ""
       @pos = 0
+      @aliased = false
+    elsif @pos >= 65536 && @pos >= (n >> 1)
+      @buf = @buf.byteslice(@pos, n - @pos)
+      @pos = 0
+      @aliased = false
     end
     true
+  end
+
+  # Decode consecutive complete DataRow ('D') frames currently buffered
+  # directly into `values` and `nulls`, avoiding PgMsg and body allocations.
+  # Returns the number of rows decoded, or -1 if a buffered DataRow is malformed.
+  def drain_data_rows(expected_cols, values, nulls)
+    buf = @buf
+    n = buf.bytesize
+    pos = @pos
+    count = 0
+    while pos + 5 <= n && buf.getbyte(pos) == 68
+      b0 = buf.getbyte(pos + 1)
+      b1 = buf.getbyte(pos + 2)
+      b2 = buf.getbyte(pos + 3)
+      b3 = buf.getbyte(pos + 4)
+      if b0 >= 128
+        return -1
+      end
+      len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+      if len < 6
+        return -1
+      end
+      total = len + 1
+      if pos + total > n
+        break
+      end
+      if PgDecode.decode_row_into(buf, pos + 5, pos + total, expected_cols, values, nulls) < 0
+        return -1
+      end
+      pos = pos + total
+      count = count + 1
+    end
+    if count > 0
+      @pos = pos
+      if @pos == n
+        @buf = ""
+        @pos = 0
+        @aliased = false
+      elsif @pos >= 65536 && @pos >= (n >> 1)
+        @buf = buf.byteslice(@pos, n - @pos)
+        @pos = 0
+        @aliased = false
+      end
+    end
+    count
   end
 end
 
@@ -349,6 +540,26 @@ module PgDecode
   # 'Z' status byte: "I" idle, "T" in transaction, "E" failed.
   def self.ready_status(body)
     body.byteslice(0, 1)
+  end
+
+  # Single-pass RowDescription decoder: appends field names and unsigned
+  # type OIDs in one scan of `body`.
+  def self.decode_fields_into(body, fields, types)
+    nfields = PgWire.read16(body, 0)
+    i = 2
+    k = 0
+    while k < nfields
+      start = i
+      while body.getbyte(i) != 0
+        i = i + 1
+      end
+      fields.push(body.byteslice(start, i - start).force_encoding("UTF-8"))
+      i = i + 1            # NUL
+      types.push(oid_at(body, i + 6))   # past tableoid(4) attnum(2)
+      i = i + 18           # tableoid(4) attnum(2) typoid(4) typlen(2) atttypmod(4) format(2)
+      k = k + 1
+    end
+    nfields
   end
 
   # 'T' RowDescription: just the field names (Array<String>); the rest
@@ -414,6 +625,57 @@ module PgDecode
       v = v + 4294967296
     end
     v
+  end
+
+  # Single-pass DataRow decoder for the body span `off...frame_end` in `buf`:
+  # appends column values directly to `values` ("" for NULL) and 0/1 flags
+  # to `nulls` without intermediate per-row arrays or a body slice.
+  # Returns the column count, or -1 if the frame is truncated, overruns
+  # `frame_end`, has trailing bytes, has an invalid negative length, or
+  # disagrees with `expected_cols` (when >= 0).
+  def self.decode_row_into(buf, off, frame_end, expected_cols, values, nulls)
+    if off + 2 > frame_end
+      return -1
+    end
+    ncols = (buf.getbyte(off) << 8) | buf.getbyte(off + 1)
+    if expected_cols >= 0 && ncols != expected_cols
+      return -1
+    end
+    i = off + 2
+    k = 0
+    while k < ncols
+      if i + 4 > frame_end
+        return -1
+      end
+      b0 = buf.getbyte(i)
+      b1 = buf.getbyte(i + 1)
+      b2 = buf.getbyte(i + 2)
+      b3 = buf.getbyte(i + 3)
+      i = i + 4
+      if b0 == 255 && b1 == 255 && b2 == 255 && b3 == 255
+        values.push("")
+        nulls.push(1)
+      elsif b0 >= 128
+        return -1
+      else
+        len = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        if len > frame_end - i
+          return -1
+        end
+        if len == 0
+          values.push(+"")
+        else
+          values.push(buf.byteslice(i, len).force_encoding("UTF-8"))
+          i = i + len
+        end
+        nulls.push(0)
+      end
+      k = k + 1
+    end
+    if i != frame_end
+      return -1
+    end
+    ncols
   end
 
   # 'D' DataRow: column values; a NULL column (length -1) becomes the

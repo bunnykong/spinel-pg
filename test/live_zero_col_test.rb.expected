@@ -1,0 +1,11 @@
+exec_3 ntuples=3 nfields=0 fields=0 status=SELECT 3 tuples=3
+exec_3_gv00 invalid field number 0
+exec_3_gv30 invalid tuple number 3
+exec_3_ft0 invalid field number 0
+exec_0 ntuples=0 nfields=0 fields=0 status=SELECT 0 tuples=0
+params_3 ntuples=3 nfields=0 fields=0 status=SELECT 3 tuples=3
+prep_3 ntuples=3 nfields=0 fields=0 status=SELECT 3 tuples=3
+multi_after ntuples=1 nfields=1 fields=1 status=SELECT 1 tuples=1
+multi_after_val 1
+multi_to ntuples=3 nfields=0 fields=0 status=SELECT 3 tuples=3
+done

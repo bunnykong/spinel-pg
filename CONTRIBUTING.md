@@ -43,8 +43,14 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 
 ```sh
 (
-  dir=$(mktemp -d)
-  trap 'pg_ctl -D "$dir/data" stop -m fast >/dev/null 2>&1 || :; pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"' EXIT
+  dir=$(mktemp -d) || exit 1
+  cleanup() {
+    if pg_ctl -D "$dir/data" status >/dev/null 2>&1; then
+      pg_ctl -D "$dir/data" stop -m fast >/dev/null || echo "the server is still running; keeping $dir" >&2
+    fi
+    pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"
+  }
+  trap cleanup EXIT
   initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test >/dev/null &&
     pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
     env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
@@ -52,7 +58,7 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 )
 ```
 
-The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The subshell's exit trap stops it whether or not the comparison passed, also under `set -e`, and removes the directory only once no server runs in it.
+The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The subshell's exit trap stops it whether or not the comparison passed, also under `set -e`. It removes the directory only once no server runs in it, and says so when it has to keep it.
 
 ## Pull requests
 

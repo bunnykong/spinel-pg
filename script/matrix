@@ -47,7 +47,7 @@ def find_executable(name)
     next if dir.empty?
 
     candidate = File.join(dir, name)
-    return candidate if File.executable?(candidate) && !File.directory?(candidate)
+    return File.expand_path(candidate) if File.executable?(candidate) && !File.directory?(candidate)
   end
   nil
 end
@@ -90,7 +90,7 @@ def find_pg_bin(major)
 
   candidates.each do |dir|
     ver = pg_version_in(dir)
-    return [dir, ver, nil] if ver && major_of(ver) == major.to_s
+    return [File.expand_path(dir), ver, nil] if ver && major_of(ver) == major.to_s
   end
 
   hint = "install postgresql@#{major} / postgresql-#{major}, set #{env_key}=/path/to/pg#{major}/bin, or pass --versions"

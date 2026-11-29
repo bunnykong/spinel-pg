@@ -42,14 +42,15 @@ Install the `pg` gem (precompiled gems bundle libpq 18; check `ruby -rpg -e 'p P
 Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`, and any `*_oracle.rb` scripts). Run them under CRuby **without `-I.`** so `require "pg"` loads the gem instead of `./pg.rb`, against a throwaway UTF-8/C-locale database (`initdb -E UTF8 --locale=C`):
 
 ```sh
-initdb -D /tmp/spinel-pg-oracle -E UTF8 --locale=C -U spinel_test
-pg_ctl -D /tmp/spinel-pg-oracle -o "-p 16465 -k /tmp" -l /tmp/spinel-pg-oracle.log start
-ruby -rpg -r./test/support/error_cases -e \
-  'c = PG.connect(host: "127.0.0.1", port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
-pg_ctl -D /tmp/spinel-pg-oracle stop -m fast; rm -rf /tmp/spinel-pg-oracle /tmp/spinel-pg-oracle.log
+dir=$(mktemp -d)
+initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test &&
+  pg_ctl -D "$dir/data" -o "-p 16465 -k $dir" -l "$dir/server.log" -w start &&
+  ruby -rpg -r./test/support/error_cases -e \
+    'c = PG.connect(host: "127.0.0.1", port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
+pg_ctl -D "$dir/data" stop -m fast && rm -rf "$dir"
 ```
 
-The last line stops the server and removes its files whether or not the comparison passed.
+The server lives in a fresh temporary directory. The last line stops it whether or not the comparison passed, and removes the directory only once the server has stopped.
 
 ## Pull requests
 

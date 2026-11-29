@@ -5,21 +5,21 @@
 Spinel compiles Ruby ahead of time and can't load CRuby's C extensions, so its programs can't use the `pg` gem. A stack can bind libpq through FFI instead, as Snails and Tep do. spinel-pg speaks PostgreSQL's wire protocol in Ruby, so the binary needs no C client library at all. The goal is one production-grade driver that every Ruby stack on Spinel can share.
 
 **What works today, on main:**
-- It connects over TCP or a unix socket. Unix sockets and `cmd_tuples` are on main, but not in the v0.2.0 tag.
+- It connects over TCP or a unix socket. Unix sockets, `cmd_tuples`, `cmd_status` and `PG.parse_conninfo` are on main, but not in the v0.2.0 tag.
 - There is no TLS yet, so a service that requires it can be reached only through a local TLS proxy.
 - `PG.connect` takes positional arguments, and results come back as text.
 - The unit tests also run on CRuby, and both runtimes must print the same.
 
 ## Install
 
-Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to track main. To pin the last tag instead, put this in `spin.toml`:
+Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to use main. It records the commit it resolves in `spin.lock`, so later builds stay on that commit; run it again to move to a newer main. To pin the last tag instead, put this in `spin.toml`:
 
 ```toml
 [dependencies]
 pg = { git = "https://github.com/roundhouse-rb/spinel-pg", ref = "v0.2.0" }
 ```
 
-The tag lacks unix sockets and `cmd_tuples`. Then:
+The tag lacks unix sockets, `cmd_tuples` and `cmd_status`. Then:
 
 ```ruby
 require "pg"
@@ -32,13 +32,13 @@ conn.exec("SELECT 1").getvalue(0, 0)   # => "1"
 
 ## Progress
 
-**Toward production: 13 shipped, 2 in review, 6 next, 8 planned, 2 not planned.**
+**Toward production: 14 shipped, 1 in review, 6 next, 8 planned, 2 not planned.**
 
-Updated 2026-11-29, with main at `33e58a3`. Every PR that changes a row also updates it here.
+Updated 2026-11-29, with main at `48da287`. Every PR that changes a row also updates it here.
 
-- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21) and [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22).
-- **Tested on** Spinel `355f03cb3` with PostgreSQL 18.3 and 17.12: 15 of 15 tests pass on each.
-- **On CRuby 4.0.7,** the 9 unit tests also pass, with and without frozen string literals (18 of 18). `script/matrix` prints these counts.
+- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21), [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22) and [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24).
+- **Tested on** Spinel `862f66d19` with PostgreSQL 18.3: 16 of 16 tests pass. PostgreSQL 17.12 passed 15 of 15 before [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) added a test.
+- **On CRuby 4.0.7,** the 10 unit tests also pass, with and without frozen string literals (20 of 20). `script/matrix` prints these counts.
 
 ### Connecting
 
@@ -47,7 +47,7 @@ Updated 2026-11-29, with main at `33e58a3`. Every PR that changes a row also upd
 | TCP connections | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
 | Unix sockets, when the host is a directory | Shipped | [#13](https://github.com/roundhouse-rb/spinel-pg/pull/13) |
 | Trust, cleartext and SCRAM-SHA-256 auth | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
-| Connection strings: `postgres://` URIs and `key=value`, read as libpq 18 reads them | In review | [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) |
+| Connection strings: `postgres://` URIs and `key=value`, read as libpq 18 reads them | Shipped | [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) |
 | `PG.connect` with a URI, conninfo string, Hash or keywords | Next | [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16) |
 | Stricter SCRAM: refuse what libpq refuses | Next | |
 | TLS: `sslmode` up to `verify-full`, `sslrootcert`, SNI, hostname checks | Next | |

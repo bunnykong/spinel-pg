@@ -109,7 +109,9 @@ def resolve_spin
     warn "error: `#{path} --version` failed:\n#{out}"
     exit 1
   end
-  sha = out[/\(([0-9a-f]{7,40})\)/, 1] || out.strip
+  # spin names the compiler it drives on a second line when that is another build.
+  driven = out[/^driving \S+ \S+ \(([0-9a-f]{7,40})\)/, 1]
+  sha = driven || out[/\(([0-9a-f]{7,40})\)/, 1] || out.strip
   [path, sha]
 end
 

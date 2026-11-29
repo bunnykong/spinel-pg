@@ -44,13 +44,13 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 ```sh
 dir=$(mktemp -d)
 initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test &&
-  pg_ctl -D "$dir/data" -o "-p 16465 -k $dir" -l "$dir/server.log" -w start &&
-  ruby -rpg -r./test/support/error_cases -e \
-    'c = PG.connect(host: "127.0.0.1", port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
+  pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
+  PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
+    'c = PG.connect(port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
 pg_ctl -D "$dir/data" stop -m fast && rm -rf "$dir"
 ```
 
-The server lives in a fresh temporary directory. The last line stops it whether or not the comparison passed, and removes the directory only once the server has stopped.
+The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The last line stops it whether or not the comparison passed, and removes the directory only once the server has stopped.
 
 ## Pull requests
 

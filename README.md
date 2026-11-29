@@ -12,7 +12,7 @@ Spinel compiles Ruby ahead of time and can't load CRuby's C extensions, so its p
 
 ## Install
 
-Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to use main. It records the commit it resolves in `spin.lock`, so later builds stay on that commit; run it again to move to a newer main. To pin the last tag instead, put this in `spin.toml`:
+Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to use main. It records the commit it resolves in `spin.lock`, so later builds stay on that commit. To move to a newer main, run `spin remove pg`, then the same `spin add`. To pin the last tag instead, put this in `spin.toml`:
 
 ```toml
 [dependencies]

@@ -1,11 +1,183 @@
 # pg (spinel-pg)
 
-A pure spinel-Ruby PostgreSQL client — protocol v3, simple and extended
-query, text results — over spinel's `sp_net` sockets. Sibling of
-[spinel-redis](https://github.com/roundhouse-rb/spinel-redis), same
-architecture end to end: pure wire functions, a `try_next`/ivar
-incremental parser, a client core over an injected transport duck
-(dual-runtime testable), and a thin `sp_net` transport.
+**A PostgreSQL client in plain Ruby that [Spinel](https://github.com/matz/spinel) compiles to native code. It links no libpq.**
+
+Spinel compiles Ruby ahead of time and can't load CRuby's C extensions, so its programs can't use the `pg` gem. A stack can bind libpq through FFI instead, as Snails and Tep do. spinel-pg speaks PostgreSQL's wire protocol in Ruby, so the binary needs no C client library at all. The goal is one production-grade driver that every Ruby stack on Spinel can share.
+
+**What works today, on main:**
+- It connects over TCP or a unix socket. Unix sockets and `cmd_tuples` are on main, but not in the v0.2.0 tag.
+- There is no TLS yet, so a service that requires it can be reached only through a local TLS proxy.
+- `PG.connect` takes positional arguments, and results come back as text.
+- The unit tests also run on CRuby, and both runtimes must print the same.
+
+## Install
+
+Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to track main. To pin the last tag instead, put this in `spin.toml`:
+
+```toml
+[dependencies]
+pg = { git = "https://github.com/roundhouse-rb/spinel-pg", ref = "v0.2.0" }
+```
+
+The tag lacks unix sockets and `cmd_tuples`. Then:
+
+```ruby
+require "pg"
+
+conn = PG.connect("127.0.0.1", 5432, "app", "app", "secret")
+conn.exec("SELECT 1").getvalue(0, 0)   # => "1"
+```
+
+[Usage](#usage) has the full API.
+
+## Progress
+
+**Toward production: 13 shipped, 2 in review, 6 next, 8 planned, 2 not planned.**
+
+Updated 2026-11-29, with main at `33e58a3`. Every PR that changes a row also updates it here.
+
+- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21) and [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22).
+- **Tested on** Spinel `355f03cb3` with PostgreSQL 18.3 and 17.12: 15 of 15 tests pass on each.
+- **On CRuby 4.0.7,** the 9 unit tests also pass, with and without frozen string literals (18 of 18). `script/matrix` prints these counts.
+
+### Connecting
+
+| Capability | Status | Where |
+| --- | --- | --- |
+| TCP connections | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
+| Unix sockets, when the host is a directory | Shipped | [#13](https://github.com/roundhouse-rb/spinel-pg/pull/13) |
+| Trust, cleartext and SCRAM-SHA-256 auth | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
+| Connection strings: `postgres://` URIs and `key=value`, read as libpq 18 reads them | In review | [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) |
+| `PG.connect` with a URI, conninfo string, Hash or keywords | Next | [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16) |
+| Stricter SCRAM: refuse what libpq refuses | Next | |
+| TLS: `sslmode` up to `verify-full`, `sslrootcert`, SNI, hostname checks | Next | |
+| TLS extras: channel binding, client certificates, direct negotiation | Planned | |
+| Connect timeout and TCP keepalives | Planned | |
+| MD5 passwords | Not planned | PostgreSQL 18 deprecates them |
+
+### Querying
+
+| Capability | Status | Where |
+| --- | --- | --- |
+| Simple query, text results | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
+| Extended query: `exec_params`, `prepare`, `exec_prepared`, `close_prepared` | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
+| Result column type OIDs (`ftype`) | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
+| Query batches keep the final command's result | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
+| `cmd_tuples` and `cmd_status`, as the pg gem has them | Shipped | [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22) |
+| Client-streaming `COPY` refused clearly, and the connection stays usable | In review | [#23](https://github.com/roundhouse-rb/spinel-pg/pull/23) |
+| Client-streaming `COPY` (`FROM STDIN`, `TO STDOUT`) | Planned | |
+| Query cancel | Planned | |
+| `LISTEN` and `NOTIFY` | Planned | |
+| Binary results and typed parameters | Planned | |
+| Faster multi-row reads, pipelined prepare and execute | Next | [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) |
+
+### Errors and safety
+
+| Capability | Status | Where |
+| --- | --- | --- |
+| SQLSTATE error classes in the pg gem's hierarchy, with all 18 diagnostic fields | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
+| A lost connection raises `PG::ConnectionBad` and refuses later calls | Shipped | [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11), [#15](https://github.com/roundhouse-rb/spinel-pg/pull/15) |
+| Passwords, nonces and keys kept out of `inspect`, `pp` and `Marshal` | Shipped | [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21) |
+| `getvalue` with a bad index raises `ArgumentError` | Shipped | [#14](https://github.com/roundhouse-rb/spinel-pg/pull/14) |
+
+### Runtimes
+
+| Capability | Status | Where |
+| --- | --- | --- |
+| Unit tests run on CRuby too, and must print the same | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
+| Cooperative transports for fiber schedulers | Next | [#18](https://github.com/roundhouse-rb/spinel-pg/issues/18) |
+| Sockets and TLS from Spinel's own `socket` and `openssl` libraries | Next | |
+| RBS signatures; `PG::Connection` and `PG::Result` names | Planned | [#20](https://github.com/roundhouse-rb/spinel-pg/issues/20) |
+| PostgreSQL 19 in the test matrix | Planned | |
+| Encodings other than UTF-8 | Not planned | UTF-8 only; open an issue if you need another |
+
+## Where it runs
+
+Three Ruby web stacks compile with Spinel today. Each runs the same test app on spinel-pg: Conduit, the [RealWorld](https://github.com/realworld-apps/realworld) publishing API, with articles, comments, tags and favorites.
+
+| Stack | What it is | spinel-pg today |
+| --- | --- | --- |
+| Spinel Rails | A Rails app that [Roundhouse](https://github.com/roundhouse-rb/roundhouse) lowers to plain Ruby and Spinel compiles | Roundhouse's PostgreSQL runtime uses spinel-pg, and the binary links no libpq. Its generated apps pin v0.2.0, and its CI tests spinel-pg against PostgreSQL 17. |
+| [Snails](https://github.com/snails-rb/snails) | Rails-flavored native Ruby | Conduit runs on spinel-pg with no libpq. Snails 1.5 itself ships a libpq adapter over FFI. |
+| [Tep](https://github.com/OriPekelman/tep) | Sinatra-flavored native Ruby with cooperative fibers | Conduit runs on spinel-pg with no libpq. Tep 0.12 itself ships `tep/pg.rb` over libpq. |
+
+On spinel-pg, the Snails and Tep builds pass our Conduit acceptance gate on PostgreSQL 17. They also pass 24 reviewer HTTP probes (21 contract, 3 quality) on 17 and 18.4.
+
+## Under load
+
+The same Conduit API on each stack, in requests per second (higher is better):
+
+| Workload | Spinel Rails | Snails | Tep | Rails 8.1 on CRuby |
+| --- | ---: | ---: | ---: | ---: |
+| `list_anonymous` | 2,571 | 3,468 | 1,524 | 1,608 |
+| `list_signed_in` | 2,352 | 3,151 | 1,448 | 1,240 |
+| `list_by_tag` | 2,560 | 3,521 | 1,506 | 1,507 |
+| `feed` | 2,021 | 3,206 | 1,379 | 1,188 |
+| `article` | 4,359 | 10,080 | 4,623 | 2,046 |
+| `comments` | 6,319 | 11,436 | 11,836 | 2,582 |
+| `tags` | 7,023 | 17,207 | 4,618 | 4,522 |
+| `favorite_toggle` | 3,331 | 5,287 | 4,389 | 1,418 |
+| `create_article` | 3,236 | 5,647 | 6,942 | 1,403 |
+| SQL statements per request (`list_anonymous`, `list_by_tag`) | 4 | 2 | 2 | 4 |
+| Memory at idle | 35–37 MB | 47–56 MB | 17–26 MB | 232–272 MB |
+
+- **Conditions:** one machine on Nov 29, 2026, against PostgreSQL 17. Each app was limited to 2 CPUs and 1 GiB, and k6 drove 16 virtual users for 15 seconds per workload. Every run passed its checks.
+- **How the numbers were taken:** there were two rounds in reverse order, and each figure is the median of both. Spinel Rails's first round ran while the host was loaded, so its figures are the median of rounds 2 and 3.
+- **Configurations:** Spinel Rails ran 4 OS workers and Tep a single worker. Rails ran two Puma workers with the pg gem.
+- **What this measures:** whole apps, framework included, not the driver alone.
+
+**Against libpq, spinel-pg is behind on reads.** An October build of the same Spinel Rails app on libpq served 1.5–2.8 times as many requests on the six reads measured cleanly. On each of them it sent as many SQL statements as spinel-pg, or more.
+
+| Workload | spinel-pg | libpq | libpq ÷ spinel-pg |
+| --- | ---: | ---: | ---: |
+| `list_anonymous` | 2,571 | 5,209 | 2.03× |
+| `list_signed_in` | 2,352 | 4,726 | 2.01× |
+| `list_by_tag` | 2,560 | 7,053 | 2.76× |
+| `feed` | 2,021 | 3,092 | 1.53× |
+| `article` | 4,359 | 7,254 | 1.66× |
+| `comments` | 6,319 | 9,216 | 1.46× |
+| `tags` | 7,023 | 6,198 | host loaded, rerun pending |
+| `favorite_toggle` | 3,331 | 2,853 | host loaded, rerun pending |
+| `create_article` | 3,236 | 3,461 | host loaded, rerun pending |
+
+- **Rerun pending:** the libpq runs of the last three workloads ran at host load 15–21, against 3–7 for every run in these tables.
+- **Not yet a driver measurement:** the two app builds differ, so this points at row decoding without measuring the driver alone. [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) tracks a driver-only benchmark and the fix.
+- **Snails and Tep don't isolate it either:** their libpq builds are earlier rounds of those apps, with different SQL.
+
+## Principles
+
+1. **Plain Ruby, in CRuby's spelling.** Spinel compiles it and CRuby runs it, and the repo holds no C of its own. Sockets come from Spinel's runtime today; moving to its `socket` and `openssl` libraries is next.
+2. **libpq is the reference.** When a behavior is in doubt, do what libpq 18 does, and prove it with a test that runs both.
+3. **Fail closed.** A setting the client can't honor raises an error. It never quietly weakens the connection, as an ignored `sslmode` would.
+4. **Fix it where it belongs.** A gap in Spinel gets fixed in Spinel first. Workarounds here are temporary, and [Spinel notes](#spinel-notes) lists them.
+5. **Every claim has a live test.** The tests start throwaway PostgreSQL servers on private ports.
+6. **PostgreSQL 18 first.** 17 is supported. PostgreSQL 19, released Nov 19, 2026, isn't in the test matrix yet.
+
+## What we've learned
+
+- **Matching libpq means matching its edge cases.** The connection-string parser in [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) agrees with libpq 18.1 on 100 table cases and on 120,000 fuzzed strings. Review found two inputs the parser accepted and libpq refuses, both NUL bytes: one after a bracketed IPv6 host, and one inside a `requiressl` value.
+- **Building the driver improves Spinel.** It surfaced two Spinel issues and one fix, all closed upstream:
+  - `String#include?` stopped at NUL bytes ([matz/spinel#1778](https://github.com/matz/spinel/issues/1778));
+  - `sp_crypto` couldn't take binary keys ([#1779](https://github.com/matz/spinel/issues/1779));
+  - a threaded program's unix socket was left non-blocking ([#11269](https://github.com/matz/spinel/pull/11269)).
+
+  Two workarounds in [Spinel notes](#spinel-notes) still have no upstream issue.
+- **Real apps find real gaps.** Moving Snails and Tep onto spinel-pg filed [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16)–[#20](https://github.com/roundhouse-rb/spinel-pg/issues/20):
+  - connection strings;
+  - `cmd_tuples`, since added in [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22);
+  - cooperative transports;
+  - hot-path speed;
+  - RBS signatures.
+
+## Get involved
+
+- **Pick a row.** Planned rows are open. Comment on the linked issue, or open one, so work isn't duplicated.
+- **Report a difference from libpq or the pg gem.** Use the issue template: the input, both outputs, and the PostgreSQL, libpq and Spinel versions.
+- **Run the suite.** [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, `spin test` and `script/matrix`.
+
+Built by [Sam Ruby](https://github.com/rubys), [bunnykong](https://github.com/bunnykong), [aristotelesbr](https://github.com/aristotelesbr), [dchuk](https://github.com/dchuk) and [wtn](https://github.com/wtn). spinel-pg shares its design with [spinel-redis](https://github.com/roundhouse-rb/spinel-redis): pure wire functions, an incremental parser, and a client core over an injected transport.
+
+## Usage
 
 ```ruby
 require "pg"

@@ -741,3 +741,112 @@ rescue PG::ConnectionBad => e
             !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
 end
 copy_check("copy_both_write_fails", wf_both)
+
+# When a terminal server error (FATAL/PANIC) arrived in the same read as
+# CopyInResponse or CopyBothResponse and the refusal write fails, preserve
+# that server diagnostic instead of masking it with PG::ConnectionBad, while
+# still marking the connection lost and without reading more bytes.
+fatal_shutdown = copy_err_msg("FATAL", "57P01", "terminating connection due to administrator command")
+
+t = copy_transport([COPY_IN + fatal_shutdown])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_in_fatal = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::AdminShutdown => e
+  wf_in_fatal = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57P01" &&
+                t.writes == 3 && t.reads == 2 &&
+                !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+after_closed = false
+begin
+  c.exec("SELECT 1")
+rescue PG::ConnectionBad => e
+  after_closed = e.message == "pg: connection is closed" && t.writes == 3
+end
+copy_check("copy_in_write_fails_buffered_fatal", wf_in_fatal && after_closed)
+
+t = copy_transport([EXT_HEAD + COPY_IN + fatal_shutdown])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_ext_fatal = false
+begin
+  c.exec_params("COPY t FROM STDIN", [])
+rescue PG::AdminShutdown => e
+  wf_ext_fatal = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57P01" &&
+                 t.writes == 3 && t.reads == 2 &&
+                 !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+after_ext_closed = false
+begin
+  c.exec("SELECT 1")
+rescue PG::ConnectionBad => e
+  after_ext_closed = e.message == "pg: connection is closed" && t.writes == 3
+end
+copy_check("copy_in_ext_write_fails_buffered_fatal", wf_ext_fatal && after_ext_closed)
+
+t = copy_transport([COPY_BOTH + copy_msg("d", "x") + fatal_shutdown])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_both_fatal = false
+begin
+  c.exec("START_REPLICATION 0/0")
+rescue PG::AdminShutdown => e
+  wf_both_fatal = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "57P01" &&
+                  t.writes == 3 && t.reads == 2 &&
+                  !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+after_both_closed = false
+begin
+  c.exec("SELECT 1")
+rescue PG::ConnectionBad => e
+  after_both_closed = e.message == "pg: connection is closed" && t.writes == 3
+end
+copy_check("copy_both_write_fails_buffered_fatal", wf_both_fatal && after_both_closed)
+
+# Notice followed by PANIC in the same read as CopyInResponse preserves PANIC.
+notice_msg = copy_msg("N", "SNOTICE" + NUL + "Mheads up" + NUL + NUL)
+panic_msg = copy_err_msg("PANIC", "XX000", "server panic")
+t = copy_transport([COPY_IN + notice_msg + panic_msg])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_panic = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::InternalError => e
+  wf_panic = e.result.error_field(PG::PG_DIAG_SQLSTATE) == "XX000" &&
+             t.writes == 3 && t.reads == 2 &&
+             !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_in_write_fails_buffered_panic", wf_panic)
+
+# Incomplete/truncated FATAL frame in the buffer: do not read more bytes; raise PG::ConnectionBad.
+half = fatal_shutdown.bytesize / 2
+t = copy_transport([COPY_IN + fatal_shutdown.byteslice(0, half),
+                    fatal_shutdown.byteslice(half, fatal_shutdown.bytesize - half)])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_trunc = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::ConnectionBad => e
+  wf_trunc = e.message == "pg: connection lost" &&
+             t.writes == 3 && t.reads == 2 &&
+             !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_in_write_fails_truncated_fatal", wf_trunc)
+
+# Non-terminal ERROR buffered alongside CopyInResponse without FATAL/PANIC still raises PG::ConnectionBad.
+t = copy_transport([COPY_IN + TRIG_ERR + copy_ready("I")])
+c = copy_client(t)
+t.fail_write_on(3)
+wf_nonfatal = false
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::ConnectionBad => e
+  wf_nonfatal = e.message == "pg: connection lost" &&
+                t.writes == 3 && t.reads == 2 &&
+                !c.ready? && c.transaction_status == PG::PQTRANS_UNKNOWN && t.closes == 1
+end
+copy_check("copy_in_write_fails_nonfatal_buffered", wf_nonfatal)

@@ -251,6 +251,34 @@ class PgClientCore
     end
   end
 
+  # Write a COPY refusal frame (CopyFail or CopyDone). If the write fails after
+  # a terminal server error (FATAL/PANIC) was already read into @parser along
+  # with CopyInResponse/CopyBothResponse, preserve that diagnostic while still
+  # marking the connection lost and without reading more bytes.
+  def write_copy_refusal(data)
+    if @lost
+      raise_connection_bad("pg: connection is closed")
+    end
+    if @t.write(data) < 0
+      fatal_body = buffered_session_ending_error
+      lost!
+      if fatal_body != ""
+        raise_error(fatal_body)
+      end
+      raise_connection_bad("pg: connection lost")
+    end
+  end
+
+  def buffered_session_ending_error
+    while @parser.try_next
+      m = @parser.msg
+      if m.kind == "E" && session_ending?(m.body)
+        return m.body
+      end
+    end
+    ""
+  end
+
   def lost!
     @password = ""
     @nonce = ""
@@ -528,7 +556,7 @@ class PgClientCore
         if extended
           reply = reply + PgWire.sync + PgWire.close("P", "") + PgWire.sync
         end
-        write(reply)
+        write_copy_refusal(reply)
         copy_fail_marker = marker
         if extended
           close_state = 1
@@ -545,7 +573,7 @@ class PgClientCore
         if copy_err == ""
           copy_err = "pg: COPY BOTH is not supported"
         end
-        write(PgWire.copy_done)
+        write_copy_refusal(PgWire.copy_done)
       elsif m.kind == "d" || m.kind == "c"
         # CopyData / CopyDone: discard while draining an unsupported COPY.
       elsif m.kind == "E"

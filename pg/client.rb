@@ -168,7 +168,9 @@ class PgResult
 end
 
 class PgClientCore
-  def initialize(transport, user, database, password, scram_nonce, host = "", port = 0)
+  # `startup_params`: further StartupMessage pairs, flattened (see
+  # PgWire.startup).
+  def initialize(transport, user, database, password, scram_nonce, host = "", port = 0, startup_params = [])
     @t = transport
     @user = user
     @database = database
@@ -176,6 +178,7 @@ class PgClientCore
     @nonce = scram_nonce
     @host = host.to_s
     @port = port.to_i
+    @startup_params = startup_params
     @parser = PgWireParser.new
     @ready = false
     @status = PG::PQTRANS_UNKNOWN
@@ -331,7 +334,7 @@ class PgClientCore
     @ready = false
     scram = PgScram.new("", @password, @nonce)
     begin
-      write(PgWire.startup(@user, @database))
+      write(PgWire.startup(@user, @database, @startup_params))
       while true
         m = read_msg
         if m.kind == "R"

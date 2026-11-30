@@ -108,3 +108,55 @@ CONNINFO_CASES = [
   "host=d%62", "host=[d%62]",
   "user=usér password=pässword", "user=[usér] password=[pässword]",
 ]
+
+# Settings resolved for a connection: a string, the PG* variables set
+# for it ("NAME=value;..."), then what libpq 18 resolves. host is what
+# PQhost reports (host, else hostaddr, else the socket directory);
+# <os user> stands for the account's name. A hostaddr keeps libpq's
+# connection attempt from failing before it can be read.
+CONNINFO_RESOLVE = [
+  "", "",
+  "host=[/tmp] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1", "",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1", "PGHOST=/run/pg;PGPORT=5499;PGUSER=envuser;PGPASSWORD=envpw;PGDATABASE=envdb;PGAPPNAME=envapp;PGOPTIONS=-c TimeZone=UTC",
+  "host=[/run/pg] port=[5499] user=[envuser] dbname=[envdb] password=[envpw] startup=[options=-c TimeZone=UTC,application_name=envapp]",
+  "postgresql://u:pw@h:5433/d?application_name=a&options=-c%20x%3Dy&hostaddr=192.0.2.1", "PGHOST=/run/pg;PGPORT=5499;PGUSER=envuser;PGPASSWORD=envpw;PGDATABASE=envdb;PGAPPNAME=envapp;PGOPTIONS=-c TimeZone=UTC",
+  "host=[h] port=[5433] user=[u] dbname=[d] password=[pw] startup=[options=-c x=y,application_name=a]",
+  "host='' port='' user='' dbname='' password='' options='' application_name='' hostaddr=192.0.2.1", "PGHOST=/run/pg;PGPORT=5499;PGUSER=envuser;PGPASSWORD=envpw;PGDATABASE=envdb;PGAPPNAME=envapp;PGOPTIONS=-c TimeZone=UTC",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1 fallback_application_name=fb", "PGAPPNAME=envapp",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[application_name=envapp]",
+  "hostaddr=192.0.2.1 fallback_application_name=fb", "",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[application_name=fb]",
+  "postgresql://h/?hostaddr=192.0.2.1", "PGDATABASE=envdb",
+  "host=[h] port=[5432] user=[<os user>] dbname=[envdb] password=[] startup=[]",
+  "postgresql://h?hostaddr=192.0.2.1&user=", "PGUSER=envuser",
+  "host=[h] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1 user=app", "",
+  "host=[192.0.2.1] port=[5432] user=[app] dbname=[app] password=[] startup=[]",
+  "hostaddr=192.0.2.1", "PGUSER=envuser",
+  "host=[192.0.2.1] port=[5432] user=[envuser] dbname=[envuser] password=[] startup=[]",
+  "hostaddr=192.0.2.1 port=6000", "PGPORT=5499",
+  "host=[192.0.2.1] port=[6000] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "host=/var/run/postgresql hostaddr=192.0.2.1", "PGHOST=/run/pg",
+  "host=[/var/run/postgresql] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "application_name='' fallback_application_name=fb hostaddr=192.0.2.1", "PGAPPNAME=envapp",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+  "hostaddr=192.0.2.1 fallback_application_name=fb", "PGAPPNAME=",
+  "host=[192.0.2.1] port=[5432] user=[<os user>] dbname=[<os user>] password=[] startup=[]",
+]
+
+# Settings libpq 18 refuses, with the PG* variables set for each: this
+# client refuses them too (check!), never falling back to a default.
+CONNINFO_REFUSED = [
+  "sslmode=''", "", "sslnegotiation=''", "", "sslcertmode=''", "", "gssencmode=''", "",
+  "channel_binding=''", "", "target_session_attrs=''", "", "min_protocol_version=''", "",
+  "max_protocol_version=''", "", "load_balance_hosts=''", "", "service=''", "",
+  "host=db", "PGSSLMODE=", "host=db", "PGCHANNELBINDING=", "host=db", "PGSERVICE=",
+  "host=db sslmode=''", "PGSSLMODE=require", "sslmode=bogus", "", "max_protocol_version=2.0", "",
+  "max_protocol_version=bogus", "", "min_protocol_version=3.00", "", "load_balance_hosts=RANDOM", "",
+  "hostaddr=localhost", "", "hostaddr=/tmp", "", "hostaddr=1.2.3.4.5", "",
+  "port=-1", "", "port=0", "", "port=70000", "", "port=abc", "", "port=' '", "", "port='1 2'", "",
+  "port=0x10", "", "port=99999999999", "",
+]

@@ -43,7 +43,7 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 
 ```sh
 (
-  dir=$(mktemp -d) || exit 1
+  dir=$(mktemp -d /tmp/spinel-pg.XXXXXX) || exit 1
   launched= started=
   cleanup() {
     if [ -n "$started" ]; then
@@ -69,7 +69,7 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 )
 ```
 
-The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. Every inherited `PG*` variable is cleared first, so a `PGSERVICE` or `PGHOSTADDR` can't send the oracle's SQL to another server. The subshell's exit trap stops the server whether or not the comparison passed, also under `set -e`. It removes the directory only once no server runs in it, keeps it when the server never reported ready, and says so either time.
+The server listens only on a unix socket inside a fresh private directory under `/tmp`, so no other local user can reach it. `pg_ctl` passes `-o` through the shell, and a name made from that template never needs quoting there; a `TMPDIR` holding an apostrophe would break it. Every inherited `PG*` variable is cleared first, so a `PGSERVICE` or `PGHOSTADDR` can't send the oracle's SQL to another server. The subshell's exit trap stops the server whether or not the comparison passed, also under `set -e`. It removes the directory only once no server runs in it, keeps it when the server never reported ready, and says so either time.
 
 ## Pull requests
 

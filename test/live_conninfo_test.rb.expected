@@ -5,6 +5,8 @@ unix_netloc  app=netloc tz=Etc/UTC search_path="$user", public via=unix user=spi
 conninfo     app=kv app tz=Asia/Kolkata search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
 keywords     app=kw tz=Etc/UTC search_path="$user", public via=unix user=spinel_test db=postgres
 hash_arg     app=hash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+str_and_hash app=strhash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+four_hash    app=fourhash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
 str_and_kw   app=override tz=UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
 env_only     app=envapp tz=America/Lima search_path="$user", public via=unix user=spinel_test db=postgres
 env_and_url  app=url tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres

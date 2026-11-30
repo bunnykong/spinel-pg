@@ -155,6 +155,17 @@ ci_check("args_seven_gem_order", ci_args(["db", 5432, nil, "tty", "app", "u", "p
 ci_check("args_five_own_order", ci_args(["db", 5432, "app", "u", "pw"], {application_name: "a"}) ==
   "user=[u] password=[pw] dbname=[app] host=[db] port=[5432] application_name=[a]")
 ci_check("args_eight", ci_args(["a", 1, nil, nil, "d", "u", "p", "x"], {}) == "ArgumentError")
+# A trailing Hash comes off before the positional forms, then keywords.
+ci_check("args_string_and_hash", ci_args(["host=a", {dbname: "b"}], {}) == "dbname=[b] host=[a]")
+ci_check("args_hash_overrides_positional", ci_args(["db", 5432, {port: 6000, sslmode: "require"}], {}) ==
+  "host=[db] port=[6000] sslmode=[require]")
+ci_check("args_keywords_override_hash", ci_args(["db", {port: 6000}], {port: 7000}) == "host=[db] port=[7000]")
+ci_check("args_four_and_hash", ci_args(["db", 5432, nil, nil, {dbname: "x"}], {}) == "dbname=[x] host=[db] port=[5432]")
+ci_check("args_five_and_hash", ci_args(["db", 5432, "app", "u", "pw", {sslmode: "disable"}], {}) ==
+  "user=[u] password=[pw] dbname=[app] host=[db] port=[5432] sslmode=[disable]")
+ci_check("args_seven_and_hash", ci_args(["a", 1, nil, nil, "d", "u", "p", {dbname: "x"}], {}) ==
+  "user=[u] password=[p] dbname=[x] host=[a] port=[1]")
+ci_check("args_nil_and_hash", ci_args([nil, {"host" => "h"}], {}) == "host=[h]")
 bad = ""
 begin
   PgConnInfo.from_args([], {bogus: 1})

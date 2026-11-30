@@ -124,6 +124,11 @@ end
   [["db", "5432"], {application_name: "a"}, "host=[db] port=[5432] application_name=[a]"],
   [["db", 5432, "-c x=y"], {}, "host=[db] port=[5432] options=[-c x=y]"],
   [["db", 5432, nil, "tty", "app", "u", "pw"], {}, "user=[u] password=[pw] dbname=[app] host=[db] port=[5432]"],
+  [["host=a", {dbname: "b"}], {}, "dbname=[b] host=[a]"],
+  [["db", 5432, {port: 6000, sslmode: "require"}], {}, "host=[db] port=[6000] sslmode=[require]"],
+  [["db", 5432, nil, nil, {dbname: "x"}], {}, "dbname=[x] host=[db] port=[5432]"],
+  [["a", 1, nil, nil, "d", "u", "p", {dbname: "x"}], {}, "user=[u] password=[p] dbname=[x] host=[a] port=[1]"],
+  [[nil, {"host" => "h"}], {}, "host=[h]"],
 ].each do |args, settings, want|
   oracle_check("args", args.inspect + " " + settings.inspect, want, libpq_args(args, settings))
 end

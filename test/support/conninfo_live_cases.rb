@@ -54,6 +54,12 @@ def run_live_conninfo(port, dir, password, password_in_uri)
   c = PG.connect({"host" => "127.0.0.1", "port" => port, "dbname" => "postgres", "user" => "spinel_test",
     "password" => password, "application_name" => "hash"})
   live_show("hash_arg    ", c)
+  c = PG.connect("host=127.0.0.1 port=" + p, {"dbname" => "postgres", "user" => "spinel_test",
+    "password" => password, "application_name" => "strhash"})
+  live_show("str_and_hash", c)
+  c = PG.connect("127.0.0.1", port, nil, nil, {dbname: "postgres", user: "spinel_test",
+    password: password, application_name: "fourhash"})
+  live_show("four_hash   ", c)
   c = PG.connect("postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=web",
     application_name: "override", options: "-c TimeZone=UTC")
   live_show("str_and_kw  ", c)

@@ -46,7 +46,7 @@ module PG
   end
 
   def self.start(args, settings)
-    if args.length == 5 && settings.empty?
+    if args.length == 5 && settings.empty? && !args[4].is_a?(Hash)
       none = [""]
       none.delete_at(0)
       port = PgConnInfo.new.set("port", args[1].to_s).port

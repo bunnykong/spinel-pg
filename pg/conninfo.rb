@@ -77,26 +77,28 @@ class PgConnInfo
   end
 
   # PG.connect's arguments, as the pg gem's parse_connect_args reads
-  # them: one Hash; one string, which names the host when it has no "="
-  # or "://" (nil and "" name the empty host); or positional settings.
-  # Keywords override them all.
+  # them: a trailing Hash of settings comes off first. What remains is one
+  # string, which names the host when it has no "=" or "://" (nil and ""
+  # name the empty host), or positional settings. The Hash overrides
+  # those, and keywords override them all.
   def self.from_args(args, settings)
     info = PgConnInfo.new
-    if args.length == 1 && args[0].is_a?(Hash)
-      info.set_all(args[0])
-    elsif args.length == 1
-      s = args[0].to_s
+    trailing = args.length > 0 && args[args.length - 1].is_a?(Hash)
+    given = trailing ? args[0, args.length - 1] : args
+    if given.length == 1
+      s = given[0].to_s
       if s.include?("=") || s.include?("://")
         info = PgConnInfo.parse(s)
       else
         info.set("host", s)
       end
-    elsif args.length > 7
+    elsif given.length > 7
       raise ArgumentError, "PG.connect: at most 7 positional arguments"
     else
-      order = args.length == 5 ? FIVE_ORDER : GEM_ORDER
-      args.each_with_index { |v, i| info.set(order[i], v.to_s) if !v.nil? && order[i] != "tty" }
+      order = given.length == 5 ? FIVE_ORDER : GEM_ORDER
+      given.each_with_index { |v, i| info.set(order[i], v.to_s) if !v.nil? && order[i] != "tty" }
     end
+    info.set_all(args[args.length - 1]) if trailing
     info.set_all(settings)
     info
   end

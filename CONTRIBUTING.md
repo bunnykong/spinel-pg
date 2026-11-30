@@ -44,21 +44,32 @@ Oracle helpers live in `test/support/` (`error_cases.rb`, `cmd_tuples_cases.rb`,
 ```sh
 (
   dir=$(mktemp -d) || exit 1
+  launched= started=
   cleanup() {
-    if pg_ctl -D "$dir/data" status >/dev/null 2>&1; then
-      pg_ctl -D "$dir/data" stop -m fast >/dev/null || echo "the server is still running; keeping $dir" >&2
+    if [ -n "$started" ]; then
+      pg_ctl -D "$dir/data" stop -m fast >/dev/null 2>&1
+    elif [ -n "$launched" ]; then
+      echo "the server didn't report ready and may still be starting; keeping $dir" >&2
+      return
     fi
-    pg_ctl -D "$dir/data" status >/dev/null 2>&1 || rm -rf "$dir"
+    if pg_ctl -D "$dir/data" status >/dev/null 2>&1; then
+      echo "the server is still running; keeping $dir" >&2
+    else
+      rm -rf "$dir"
+    fi
   }
   trap cleanup EXIT
+  for v in $(env | sed -n 's/^\(PG[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
   initdb -D "$dir/data" -E UTF8 --locale=C -U spinel_test >/dev/null &&
-    pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k $dir" -l "$dir/server.log" -w start &&
-    env -u PGHOSTADDR PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
+    launched=1 &&
+    pg_ctl -D "$dir/data" -o "-c listen_addresses='' -p 16465 -k '$dir'" -l "$dir/server.log" -w start &&
+    started=1 &&
+    PGHOST="$dir" ruby -rpg -r./test/support/error_cases -e \
       'c = PG.connect(port: 16465, dbname: "postgres", user: "spinel_test"); run_live_errors(c, true)'
 )
 ```
 
-The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. The subshell's exit trap stops it whether or not the comparison passed, also under `set -e`. It removes the directory only once no server runs in it, and says so when it has to keep it.
+The server listens only on a unix socket inside a fresh private temporary directory, so no other local user can reach it. Every inherited `PG*` variable is cleared first, so a `PGSERVICE` or `PGHOSTADDR` can't send the oracle's SQL to another server. The subshell's exit trap stops the server whether or not the comparison passed, also under `set -e`. It removes the directory only once no server runs in it, keeps it when the server never reported ready, and says so either time.
 
 ## Pull requests
 

@@ -219,7 +219,10 @@ Bare rescues still catch server errors. A lost connection raises
 through ReadyForQuery so the connection stays usable, raising
 `PG::FeatureNotSupported` (with an empty `PgErrorResult`) unless a real
 server error arrives instead (which raises its SQLSTATE class); local
-validation failures retain their existing exceptions.
+validation failures retain their existing exceptions. If the refusal itself
+can't be written, the connection is closed (`ready?` is false) and can't be
+reused: a server error that had already arrived still raises its SQLSTATE
+class, and `PG::ConnectionBad` is raised otherwise.
 
 This supplies shared SQLSTATE mapping, not a drop-in Rails adapter. Rails'
 cached-plan check can use `result_error_field` with SQLSTATE `0A000` and

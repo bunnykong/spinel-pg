@@ -265,7 +265,9 @@ no_startup_params = [""]
 no_startup_params.delete_at(0)
 
 # Distinct connections still emit distinct markers after connect! clears @nonce,
-# and an explicit copy_seed overrides the SCRAM nonce without leaking into inspect/Marshal.
+# and an explicit copy_seed overrides the SCRAM nonce. Neither inspect nor Marshal
+# shows the raw seed, the nonce or the password. Marshal does carry @copy_seed, a
+# digest that only names this connection's CopyFail markers.
 ta = copy_transport([COPY_IN + copy_err_msg("ERROR", "57014", "COPY from stdin failed: [" + copy_fail_marker_for("seed-a", 1) + "]") + copy_ready("I")])
 ca = PgClientCore.new(ta, "u", "d", "pw-secret-a", "nonce-secret-a", "127.0.0.1", 5432, no_startup_params, "seed-a")
 ca.connect!

@@ -261,17 +261,20 @@ stale_preserved = copy_expect_server_error("PG::QueryCanceled", "57014") { c.exe
 copy_check("copy_in_distinct_markers", ok1 && ok2 && sent1 != sent2 && stale_preserved &&
                                        copy_three_selects(c, PG::PQTRANS_IDLE))
 
+no_startup_params = [""]
+no_startup_params.delete_at(0)
+
 # Distinct connections still emit distinct markers after connect! clears @nonce,
 # and an explicit copy_seed overrides the SCRAM nonce without leaking into inspect/Marshal.
 ta = copy_transport([COPY_IN + copy_err_msg("ERROR", "57014", "COPY from stdin failed: [" + copy_fail_marker_for("seed-a", 1) + "]") + copy_ready("I")])
-ca = PgClientCore.new(ta, "u", "d", "pw-secret-a", "nonce-secret-a", "127.0.0.1", 5432, "seed-a")
+ca = PgClientCore.new(ta, "u", "d", "pw-secret-a", "nonce-secret-a", "127.0.0.1", 5432, no_startup_params, "seed-a")
 ca.connect!
 from_a = ta.written.bytesize
 oka = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { ca.exec("COPY t FROM STDIN") }
 sent_a = copy_sent_since(ta, from_a)
 
 tb = copy_transport([COPY_IN + copy_err_msg("ERROR", "57014", "COPY from stdin failed: [" + copy_fail_marker_for("seed-b", 1) + "]") + copy_ready("I")])
-cb = PgClientCore.new(tb, "u", "d", "pw-secret-b", "nonce-secret-a", "127.0.0.1", 5432, "seed-b")
+cb = PgClientCore.new(tb, "u", "d", "pw-secret-b", "nonce-secret-a", "127.0.0.1", 5432, no_startup_params, "seed-b")
 cb.connect!
 from_b = tb.written.bytesize
 okb = copy_expect_unsupported("pg: COPY FROM STDIN is not supported") { cb.exec("COPY t FROM STDIN") }

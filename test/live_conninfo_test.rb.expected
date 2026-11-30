@@ -1,0 +1,44 @@
+tcp_url      app=web tz=Pacific/Chatham search_path=app,public via=127.0.0.1 user=spinel_test db=postgres
+ipv6_url     app=v6 tz=Etc/UTC search_path="$user", public via=::1 user=spinel_test db=postgres
+unix_query   app=sock tz=UTC search_path="$user", public via=unix user=spinel_test db=postgres
+unix_netloc  app=netloc tz=Etc/UTC search_path="$user", public via=unix user=spinel_test db=postgres
+conninfo     app=kv app tz=Asia/Kolkata search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+keywords     app=kw tz=Etc/UTC search_path="$user", public via=unix user=spinel_test db=postgres
+hash_arg     app=hash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+str_and_hash app=strhash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+four_hash    app=fourhash tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+str_and_kw   app=override tz=UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+env_only     app=envapp tz=America/Lima search_path="$user", public via=unix user=spinel_test db=postgres
+env_and_url  app=url tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+env_host_arg app=envapp tz=America/Lima search_path="$user", public via=unix user=spinel_test db=postgres
+env_over_fb  app=envapp tz=America/Lima search_path="$user", public via=unix user=spinel_test db=postgres
+fb_only      app=fb tz=America/Lima search_path="$user", public via=unix user=spinel_test db=postgres
+two_args     app=envapp tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+str_port     app=envapp tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+block        42
+nil_arg      refused
+empty_arg    refused
+app_empty    app= tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+env_app_none app= tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+ssl_empty    refused
+ssl_nil_kw   refused
+padded_port  app=pad tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+hostaddr_dns refused
+url_pw_wins  app=pw tz=America/Lima search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+env_pw_wrong refused
+sslmode_disable app=disable tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+sslmode_allow   app=allow tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+sslmode_prefer  app=prefer tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
+sslmode_require refused
+wrong_pw     refused
+positional   spinel_test app=
+five_and_kw  app=five
+block_closes true
+block_raises PG::DivisionByZero closed=true
+options_utf8 UTF8 app=client_encoding_probe
+refused      sslmode=require true
+refused      sslmode=verify-full true
+refused      host=127.0.0.1,localhost true
+refused      passfile=/nonexistent true
+refused      service=none true
+refused      options='-c client_encoding=LATIN1' true

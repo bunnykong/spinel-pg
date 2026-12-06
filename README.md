@@ -456,7 +456,8 @@ spin test    # wire, scram + client lanes also run under CRuby and must match
 
 The live lanes (`live_test`, `live_scram_test`, `live_extended_test`,
 `live_errors_test`, `live_copy_test`, `live_overlap_test`,
-`live_cmd_tuples_test`, `live_conninfo_test`)
+`live_cmd_tuples_test`, `live_merge_test`, `live_returning_test`,
+`live_conninfo_test`)
 initdb throwaway instances on private ports and tear them down; they need
 `initdb`/`pg_ctl`/`postgres` on PATH (brew:
 `/opt/homebrew/opt/postgresql@17/bin`). Snapshots committed.
@@ -465,6 +466,12 @@ The command-status and tuple-count cases in `test/support/cmd_tuples_cases.rb`
 also run through the pg gem: require that file and call
 `run_live_cmd_tuples(connection, copy_path, false)` against a disposable
 UTF8/C-locale database for direct comparison with `live_cmd_tuples_test.rb`.
+`run_live_merge_cmd_tuples(connection, false)` runs the MERGE cases of
+`live_merge_test.rb`, on PostgreSQL 15 and newer.
+`run_live_returning_cmd_tuples(connection, false)` runs the
+`MERGE ... RETURNING` case of `live_returning_test.rb`, on PostgreSQL 17 and
+newer. Each helper creates its tables without dropping them, so run each one
+in a fresh schema to repeat it on the same database.
 
 `ruby test/support/conninfo_oracle.rb` checks the expectations in
 `test/support/conninfo_cases.rb` and the keyword cases against libpq

@@ -756,6 +756,75 @@ module PgDecode
     body
   end
 
+  # 'S' ParameterStatus body: [name, value]. ["", ""] when the name or the
+  # value has no terminating NUL.
+  def self.parameter_status(body)
+    n = body.bytesize
+    i = 0
+    while i < n && body.getbyte(i) != 0
+      i += 1
+    end
+    if i >= n
+      return ["", ""]
+    end
+    j = i + 1
+    while j < n && body.getbyte(j) != 0
+      j += 1
+    end
+    if j >= n
+      return ["", ""]
+    end
+    [body.byteslice(0, i).force_encoding("UTF-8"), body.byteslice(i + 1, j - i - 1).force_encoding("UTF-8")]
+  end
+
+  # libpq's number for a server_version report: 90624 for 9.6.24, 100023
+  # for 10.23. 0 when no number leads or a number is above 9999.
+  def self.server_version_num(s)
+    nums = [0]
+    nums.delete_at(0)
+    n = s.bytesize
+    i = 0
+    while nums.length < 3
+      if nums.length > 0
+        if i >= n || s.getbyte(i) != 46 # '.'
+          break
+        end
+        i += 1
+      end
+      # %d skips white space and takes a sign before the digits.
+      while i < n && (s.getbyte(i) == 32 || (s.getbyte(i) >= 9 && s.getbyte(i) <= 13))
+        i += 1
+      end
+      neg = false
+      if i < n && (s.getbyte(i) == 43 || s.getbyte(i) == 45)
+        neg = s.getbyte(i) == 45
+        i += 1
+      end
+      start = i
+      v = 0
+      while i < n && s.getbyte(i) >= 48 && s.getbyte(i) <= 57
+        v = v * 10 + s.getbyte(i) - 48
+        i += 1
+        if v > 9999
+          return 0
+        end
+      end
+      if i == start
+        break
+      end
+      nums.push(neg ? -v : v)
+    end
+    if nums.length == 3
+      (100 * nums[0] + nums[1]) * 100 + nums[2]
+    elsif nums.length == 2
+      nums[0] >= 10 ? 10000 * nums[0] + nums[1] : (100 * nums[0] + nums[1]) * 100
+    elsif nums.length == 1
+      10000 * nums[0]
+    else
+      0
+    end
+  end
+
   # 'E'/'N' fields: code byte + cstring, repeated, NUL-terminated list.
   # Returns the field for `code` ("M" message, "S" severity, "C" sqlstate).
   def self.error_field(body, code)

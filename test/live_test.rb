@@ -71,6 +71,12 @@ puts "err_raises   " + raised.to_s
 r = c.exec("SELECT 42")
 puts "err_recovers " + (r.getvalue(0, 0) == "42").to_s
 
+r = c.exec("SELECT current_setting('server_version'), current_setting('server_version_num')")
+puts "param_status " + (c.parameter_status("server_version") == r.getvalue(0, 0)).to_s
+puts "server_ver   " + (c.server_version.to_s == r.getvalue(0, 1)).to_s
+c.exec("SET application_name = 'live'")
+puts "param_update " + (c.parameter_status("application_name") == "live").to_s
+
 # a session the server ends, then a port with nothing listening
 victim = pg_connect_retry(16450, "postgres", "spinel_test", "")
 pid = victim.exec("SELECT pg_backend_pid()").getvalue(0, 0)

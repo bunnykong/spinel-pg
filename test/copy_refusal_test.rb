@@ -793,6 +793,23 @@ rescue PG::ConnectionBad => e
 end
 copy_check("copy_in_write_fails_buffered_fatal", wf_in_fatal && after_closed)
 
+# A ParameterStatus the recovery scan consumes is kept like one read normally.
+late_param = copy_msg("S", "application_name" + NUL + "late" + NUL)
+t = copy_transport([COPY_IN + late_param + fatal_shutdown])
+c = copy_client(t)
+t.fail_write_on(3)
+begin
+  c.exec("COPY t FROM STDIN")
+rescue PG::AdminShutdown
+end
+sv_closed = false
+begin
+  c.server_version
+rescue PG::ConnectionBad
+  sv_closed = true
+end
+copy_check("copy_write_fails_keeps_param", c.parameter_status("application_name") == "late" && sv_closed)
+
 t = copy_transport([EXT_HEAD + COPY_IN + fatal_shutdown])
 c = copy_client(t)
 t.fail_write_on(3)

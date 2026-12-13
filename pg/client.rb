@@ -409,6 +409,7 @@ class PgClientCore
   # implemented (ledgered; modern servers default to SCRAM).
   def connect!
     @ready = false
+    sasl_open = false
     scram = PgScram.new("", @password, @nonce)
     begin
       write(PgWire.startup(@user, @database, @startup_params))
@@ -418,6 +419,9 @@ class PgClientCore
           code = PgDecode.auth_code(m.body)
           if code == 0
             # authenticated; fall through to parameter/ready messages
+            if sasl_open
+              raise_connection_bad("pg: server sent AuthenticationOk before SCRAM authentication completed")
+            end
           elsif code == 3
             write(PgWire.cleartext_password(@password))
           elsif code == 10
@@ -426,6 +430,7 @@ class PgClientCore
               raise_connection_bad("pg: server offers no supported SASL mechanism (" + mechs + ")")
             end
             write(PgWire.sasl_initial("SCRAM-SHA-256", scram.client_first))
+            sasl_open = true
           elsif code == 11
             final = scram.client_final(PgDecode.sasl_data(m.body))
             if final.bytesize == 0
@@ -436,6 +441,7 @@ class PgClientCore
             if !scram.verify_server_final(PgDecode.sasl_data(m.body))
               raise_connection_bad("pg: server signature verification failed")
             end
+            sasl_open = false
           elsif code == 5
             raise_connection_bad("pg: md5 auth not supported (configure scram-sha-256 or password)")
           else

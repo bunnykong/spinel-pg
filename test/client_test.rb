@@ -153,6 +153,31 @@ ok = wire_has(w, "SCRAM-SHA-256" + Z + PgWire.be32(first.bytesize) + first)
 ok = ok && wire_has(w, final)
 puts "scram_wire   " + ok.to_s
 
+# --- AuthenticationOk before SCRAM completes ---------------------------------
+
+def early_ok_raises(script)
+  c = PgClientCore.new(ScriptedTransport.new(script), "user", "db", "pencil", "rOprNGfwEbeRWgbNEkqO")
+  raised = false
+  begin
+    c.connect!
+  rescue PG::ConnectionBad => e
+    raised = e.message.include?("SCRAM")
+  end
+  ok = raised && !c.ready?
+  raise "AuthenticationOk accepted inside a SCRAM exchange" unless ok
+  ok
+end
+
+puts "scram_ok_cont " + early_ok_raises([
+  bmsg("R", PgWire.be32(10) + "SCRAM-SHA-256" + Z + Z),
+  bmsg("R", PgWire.be32(11) + server_first),
+  auth_ok + ready_idle
+]).to_s
+puts "scram_ok_init " + early_ok_raises([
+  bmsg("R", PgWire.be32(10) + "SCRAM-SHA-256" + Z + Z),
+  auth_ok + ready_idle
+]).to_s
+
 # --- unsupported auth ---------------------------------------------------------
 
 script = [bmsg("R", PgWire.be32(5) + "salt")]

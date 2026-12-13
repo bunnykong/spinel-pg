@@ -49,6 +49,7 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | Trust, cleartext and SCRAM-SHA-256 auth | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
 | Connection strings: `postgres://` URIs and `key=value`, read as libpq 18 reads them | Shipped | [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) |
 | `PG.connect` with a URI, conninfo string, Hash or keywords | Next | [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16) |
+| Refuse `AuthenticationOk` inside a SCRAM exchange | In review | |
 | Stricter SCRAM: refuse what libpq refuses | Next | |
 | TLS: `sslmode` up to `verify-full`, `sslrootcert`, SNI, hostname checks | Next | |
 | TLS extras: channel binding, client certificates, direct negotiation | Planned | |

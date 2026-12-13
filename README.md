@@ -471,8 +471,9 @@ UTF8/C-locale database for direct comparison with `live_cmd_tuples_test.rb`.
 `live_merge_test.rb`, on PostgreSQL 15 and newer.
 `run_live_returning_cmd_tuples(connection, false)` runs the
 `MERGE ... RETURNING` case of `live_returning_test.rb`, on PostgreSQL 17 and
-newer. Each helper creates its tables without dropping them, so run each one
-in a fresh schema to repeat it on the same database.
+newer. Each helper leaves at least one table behind, and the first two also
+leave named statements prepared, so use a new connection and a fresh schema to
+repeat a helper on the same database.
 
 `ruby test/support/conninfo_oracle.rb` checks the expectations in
 `test/support/conninfo_cases.rb` and the keyword cases against libpq

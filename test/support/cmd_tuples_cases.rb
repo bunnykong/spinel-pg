@@ -46,23 +46,10 @@ def run_live_cmd_tuples(client, copy_path, check_cmd_tag)
   ct_live_observe("exec:delete_returning",
                   client.exec("DELETE FROM ct_items WHERE id = 2 RETURNING id"),
                   check_cmd_tag)
-  ct_live_observe("exec:merge_2",
-                  client.exec("MERGE INTO ct_items USING (VALUES (1, 'm1'), (2, 'm2')) AS s(id, name) " +
-                              "ON ct_items.id = s.id " +
-                              "WHEN MATCHED THEN UPDATE SET name = s.name " +
-                              "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)"),
-                  check_cmd_tag)
-  ct_live_observe("exec:merge_0",
-                  client.exec("MERGE INTO ct_items USING (SELECT 1 AS id WHERE false) AS s " +
-                              "ON ct_items.id = s.id WHEN MATCHED THEN DELETE"),
-                  check_cmd_tag)
-  ct_live_observe("exec:merge_returning",
-                  client.exec("MERGE INTO ct_items USING (VALUES (2, 'm2b'), (3, 'm3')) AS s(id, name) " +
-                              "ON ct_items.id = s.id " +
-                              "WHEN MATCHED THEN UPDATE SET name = s.name " +
-                              "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name) " +
-                              "RETURNING ct_items.id"),
-                  check_cmd_tag)
+  # Upserts in place of the MERGE cases in run_live_merge_cmd_tuples. Later
+  # cases count these rows.
+  client.exec("INSERT INTO ct_items VALUES (1, 'm1'), (2, 'm2') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name")
+  client.exec("INSERT INTO ct_items VALUES (2, 'm2b'), (3, 'm3') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name")
   ct_live_observe("exec:select_3",
                   client.exec("SELECT id, name FROM ct_items ORDER BY id"),
                   check_cmd_tag)
@@ -122,11 +109,7 @@ def run_live_cmd_tuples(client, copy_path, check_cmd_tag)
   ct_live_observe("multi:select_delete",
                   client.exec("SELECT id FROM ct_items; DELETE FROM ct_items WHERE id = 10"),
                   check_cmd_tag)
-  ct_live_observe("multi:select_merge",
-                  client.exec("SELECT id FROM ct_items WHERE id = 1; " +
-                              "MERGE INTO ct_items USING (VALUES (1, 'z')) AS s(id, name) " +
-                              "ON ct_items.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name"),
-                  check_cmd_tag)
+  client.exec("UPDATE ct_items SET name = 'z' WHERE id = 1")
   ct_live_observe("multi:begin_select_commit",
                   client.exec("BEGIN; SELECT id FROM ct_items; COMMIT"),
                   check_cmd_tag)
@@ -169,18 +152,7 @@ def run_live_cmd_tuples(client, copy_path, check_cmd_tag)
   ct_live_observe("params:delete_0",
                   client.exec_params("DELETE FROM ct_items WHERE id >= $1::int", ["999"]),
                   check_cmd_tag)
-  ct_live_observe("params:merge_2",
-                  client.exec_params("MERGE INTO ct_items USING (VALUES ($1::int, $2::text), ($3::int, $4::text)) AS s(id, name) " +
-                                     "ON ct_items.id = s.id " +
-                                     "WHEN MATCHED THEN UPDATE SET name = s.name " +
-                                     "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)",
-                                     ["1", "pm1", "23", "pm23"]),
-                  check_cmd_tag)
-  ct_live_observe("params:merge_0",
-                  client.exec_params("MERGE INTO ct_items USING (SELECT $1::int AS id WHERE false) AS s " +
-                                     "ON ct_items.id = s.id WHEN MATCHED THEN DELETE",
-                                     ["1"]),
-                  check_cmd_tag)
+  client.exec("INSERT INTO ct_items VALUES (1, 'pm1'), (23, 'pm23') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name")
   ct_live_observe("params:select_3",
                   client.exec_params("SELECT id FROM ct_items WHERE id <= $1::int ORDER BY id", ["3"]),
                   check_cmd_tag)
@@ -247,16 +219,7 @@ def run_live_cmd_tuples(client, copy_path, check_cmd_tag)
   ct_live_observe("prep:delete_2", client.exec_prepared("ct_del", ["30"]), check_cmd_tag)
   ct_live_observe("prep:delete_0", client.exec_prepared("ct_del", ["999"]), check_cmd_tag)
 
-  client.prepare("ct_mrg",
-                 "MERGE INTO ct_items USING (VALUES ($1::int, $2::text)) AS s(id, name) " +
-                 "ON ct_items.id = s.id " +
-                 "WHEN MATCHED THEN UPDATE SET name = s.name " +
-                 "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)")
-  ct_live_observe("prep:merge_1", client.exec_prepared("ct_mrg", ["32", "pm"]), check_cmd_tag)
-  client.prepare("ct_mrg0",
-                 "MERGE INTO ct_items USING (SELECT $1::int AS id WHERE false) AS s " +
-                 "ON ct_items.id = s.id WHEN MATCHED THEN DELETE")
-  ct_live_observe("prep:merge_0", client.exec_prepared("ct_mrg0", ["32"]), check_cmd_tag)
+  client.exec("INSERT INTO ct_items VALUES (32, 'pm') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name")
 
   client.prepare("ct_sel", "SELECT id FROM ct_items WHERE id <= $1::int ORDER BY id")
   ct_live_observe("prep:select_3", client.exec_prepared("ct_sel", ["3"]), check_cmd_tag)
@@ -298,4 +261,60 @@ def run_live_cmd_tuples(client, copy_path, check_cmd_tag)
   client.prepare("ct_emp", "")
   ct_live_observe("prep:empty", client.exec_prepared("ct_emp", []), check_cmd_tag)
   ct_live_observe("prep:deallocate", client.exec("DEALLOCATE ct_emp"), check_cmd_tag)
+end
+
+def run_live_merge_cmd_tuples(client, check_cmd_tag)
+  client.exec("CREATE TABLE ct_merge (id int PRIMARY KEY, name text)")
+  client.exec("INSERT INTO ct_merge VALUES (1, 'a')")
+
+  ct_live_observe("exec:merge_2",
+                  client.exec("MERGE INTO ct_merge USING (VALUES (1, 'm1'), (2, 'm2')) AS s(id, name) " +
+                              "ON ct_merge.id = s.id " +
+                              "WHEN MATCHED THEN UPDATE SET name = s.name " +
+                              "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)"),
+                  check_cmd_tag)
+  ct_live_observe("exec:merge_0",
+                  client.exec("MERGE INTO ct_merge USING (SELECT 1 AS id WHERE false) AS s " +
+                              "ON ct_merge.id = s.id WHEN MATCHED THEN DELETE"),
+                  check_cmd_tag)
+  ct_live_observe("multi:select_merge",
+                  client.exec("SELECT id FROM ct_merge WHERE id = 1; " +
+                              "MERGE INTO ct_merge USING (VALUES (1, 'z')) AS s(id, name) " +
+                              "ON ct_merge.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name"),
+                  check_cmd_tag)
+  ct_live_observe("params:merge_2",
+                  client.exec_params("MERGE INTO ct_merge USING (VALUES ($1::int, $2::text), ($3::int, $4::text)) AS s(id, name) " +
+                                     "ON ct_merge.id = s.id " +
+                                     "WHEN MATCHED THEN UPDATE SET name = s.name " +
+                                     "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)",
+                                     ["1", "pm1", "23", "pm23"]),
+                  check_cmd_tag)
+  ct_live_observe("params:merge_0",
+                  client.exec_params("MERGE INTO ct_merge USING (SELECT $1::int AS id WHERE false) AS s " +
+                                     "ON ct_merge.id = s.id WHEN MATCHED THEN DELETE",
+                                     ["1"]),
+                  check_cmd_tag)
+  client.prepare("ct_mrg",
+                 "MERGE INTO ct_merge USING (VALUES ($1::int, $2::text)) AS s(id, name) " +
+                 "ON ct_merge.id = s.id " +
+                 "WHEN MATCHED THEN UPDATE SET name = s.name " +
+                 "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)")
+  ct_live_observe("prep:merge_1", client.exec_prepared("ct_mrg", ["32", "pm"]), check_cmd_tag)
+  client.prepare("ct_mrg0",
+                 "MERGE INTO ct_merge USING (SELECT $1::int AS id WHERE false) AS s " +
+                 "ON ct_merge.id = s.id WHEN MATCHED THEN DELETE")
+  ct_live_observe("prep:merge_0", client.exec_prepared("ct_mrg0", ["32"]), check_cmd_tag)
+end
+
+def run_live_returning_cmd_tuples(client, check_cmd_tag)
+  client.exec("CREATE TABLE ct_merge_returning (id int PRIMARY KEY, name text)")
+  client.exec("INSERT INTO ct_merge_returning VALUES (2, 'm2')")
+
+  ct_live_observe("exec:merge_returning",
+                  client.exec("MERGE INTO ct_merge_returning USING (VALUES (2, 'm2b'), (3, 'm3')) AS s(id, name) " +
+                              "ON ct_merge_returning.id = s.id " +
+                              "WHEN MATCHED THEN UPDATE SET name = s.name " +
+                              "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name) " +
+                              "RETURNING ct_merge_returning.id"),
+                  check_cmd_tag)
 end

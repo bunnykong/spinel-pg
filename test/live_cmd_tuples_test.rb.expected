@@ -8,9 +8,6 @@ exec:update_returning | UPDATE 1 | 1
 exec:delete_1 | DELETE 1 | 1
 exec:delete_0 | DELETE 0 | 0
 exec:delete_returning | DELETE 1 | 1
-exec:merge_2 | MERGE 2 | 2
-exec:merge_0 | MERGE 0 | 0
-exec:merge_returning | MERGE 2 | 2
 exec:select_3 | SELECT 3 | 3
 exec:select_0 | SELECT 0 | 0
 exec:create_table_as | SELECT 3 | 3
@@ -36,7 +33,6 @@ exec:semicolon |  | 0
 multi:insert_update | UPDATE 2 | 2
 multi:update_select | SELECT 3 | 3
 multi:select_delete | DELETE 1 | 1
-multi:select_merge | MERGE 1 | 1
 multi:begin_select_commit | COMMIT | 0
 multi:insert_ddl | CREATE TABLE | 0
 multi:select_trailing_semi | SELECT 2 | 2
@@ -48,8 +44,6 @@ params:update_2 | UPDATE 2 | 2
 params:update_0 | UPDATE 0 | 0
 params:delete_3 | DELETE 3 | 3
 params:delete_0 | DELETE 0 | 0
-params:merge_2 | MERGE 2 | 2
-params:merge_0 | MERGE 0 | 0
 params:select_3 | SELECT 3 | 3
 params:select_0 | SELECT 0 | 0
 params:begin | BEGIN | 0
@@ -79,8 +73,6 @@ prep:update_2 | UPDATE 2 | 2
 prep:update_0 | UPDATE 0 | 0
 prep:delete_2 | DELETE 2 | 2
 prep:delete_0 | DELETE 0 | 0
-prep:merge_1 | MERGE 1 | 1
-prep:merge_0 | MERGE 0 | 0
 prep:select_3 | SELECT 3 | 3
 prep:select_0 | SELECT 0 | 0
 prep:begin | BEGIN | 0

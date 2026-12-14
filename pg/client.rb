@@ -168,6 +168,9 @@ class PgResult
 end
 
 class PgClientCore
+  # Names kept for parameter_status, besides server_version.
+  MAX_PARAMETER_STATUSES = 128
+
   # `startup_params`: further StartupMessage pairs, flattened (see
   # PgWire.startup). `copy_seed`: seeds the per-operation CopyFail marker;
   # empty falls back to the SCRAM nonce.
@@ -190,6 +193,12 @@ class PgClientCore
     end
     @copy_seed = PgSha256.digest(seed_src + ":copyfail-seed")
     @copy_seq = 0
+    # ParameterStatus name/value pairs, flattened.
+    @params = [""]
+    @params.delete_at(0)
+    # Names in @params other than server_version.
+    @nparams = 0
+    @sversion = 0
   end
 
   def inspect
@@ -247,6 +256,44 @@ class PgClientCore
   # connection is closed or lost.
   def transaction_status
     @status
+  end
+
+  # The latest ParameterStatus value for name, or nil if never reported.
+  # name converts with to_str and may not contain a NUL byte.
+  def parameter_status(name)
+    if name.is_a?(String)
+      key = name
+    elsif name.respond_to?(:to_str, true)
+      key = name.send(:to_str)
+      if !key.is_a?(String)
+        raise TypeError, "can't convert " + name.class.to_s + " to String (" + name.class.to_s + "#to_str gives " + key.class.to_s + ")"
+      end
+    else
+      raise TypeError, "no implicit conversion of " + (name.nil? ? "nil" : name.class.to_s) + " into String"
+    end
+    if key.b.include?("\0")
+      raise ArgumentError, "string contains null byte"
+    end
+    i = 0
+    while i + 1 < @params.length
+      if @params[i] == key
+        return @params[i + 1].dup.force_encoding("ASCII-8BIT")
+      end
+      i += 2
+    end
+    nil
+  end
+
+  # As PQserverVersion: 170012 for 17.12. Raises PG::ConnectionBad when
+  # closed or when the version is unknown.
+  def server_version
+    if @lost
+      raise_connection_bad("pg: connection is closed")
+    end
+    if @sversion == 0
+      raise_connection_bad("PQserverVersion() can't get server version")
+    end
+    @sversion
   end
 
   def close
@@ -319,6 +366,8 @@ class PgClientCore
         if query_err == "" && !copy_fail_error?(m.body, marker)
           query_err = m.body
         end
+      elsif m.kind == "S"
+        save_parameter_status(m.body)
       end
     end
     query_err
@@ -389,6 +438,30 @@ class PgClientCore
     routine == "" || routine == "CopyGetData"
   end
 
+  def save_parameter_status(body)
+    pair = PgDecode.parameter_status(body)
+    name = pair[0]
+    if name != ""
+      i = 0
+      while i + 1 < @params.length && @params[i] != name
+        i += 2
+      end
+      if i + 1 < @params.length
+        @params[i + 1] = pair[1]
+      elsif name == "server_version" || @nparams < MAX_PARAMETER_STATUSES
+        @params.push(name)
+        @params.push(pair[1])
+        if name != "server_version"
+          @nparams += 1
+        end
+      end
+      if name == "server_version"
+        @sversion = PgDecode.server_version_num(pair[1])
+      end
+    end
+  end
+  private :save_parameter_status
+
   def track_status(body)
     b = body.bytesize > 0 ? body.getbyte(0) : -1
     if b == 73 # 'I'
@@ -410,6 +483,7 @@ class PgClientCore
   def connect!
     @ready = false
     sasl_open = false
+    authed = false
     scram = PgScram.new("", @password, @nonce)
     begin
       write(PgWire.startup(@user, @database, @startup_params))
@@ -422,6 +496,7 @@ class PgClientCore
             if sasl_open
               raise_connection_bad("pg: server sent AuthenticationOk before SCRAM authentication completed")
             end
+            authed = true
           elsif code == 3
             write(PgWire.cleartext_password(@password))
           elsif code == 10
@@ -449,12 +524,16 @@ class PgClientCore
           end
         elsif m.kind == "E"
           raise_error(m.body)
+        elsif m.kind == "S"
+          if authed
+            save_parameter_status(m.body)
+          end
         elsif m.kind == "Z"
           track_status(m.body)
           @ready = true
           break
         end
-        # "S" ParameterStatus / "K" BackendKeyData / "N" notices: ignored
+        # "K" BackendKeyData / "N" notices: ignored
       end
       0
     ensure
@@ -642,6 +721,8 @@ class PgClientCore
           copy_err = "pg: COPY BOTH is not supported"
         end
         write_copy_refusal(PgWire.copy_done)
+      elsif m.kind == "S"
+        save_parameter_status(m.body)
       elsif m.kind == "d" || m.kind == "c"
         # CopyData / CopyDone: discard while draining an unsupported COPY.
       elsif m.kind == "E"
@@ -680,7 +761,7 @@ class PgClientCore
           return PgResult.new(fields, values, nulls, tag, types, row_count)
         end
       end
-      # "N" notices / "S" parameter changes / "A" notifications: ignored.
+      # "N" notices / "A" notifications: ignored.
       # So are replies with no result data: "1" ParseComplete, "2" BindComplete,
       # "n" NoData (and "3" CloseComplete when not awaiting a COPY sync sentinel).
     end

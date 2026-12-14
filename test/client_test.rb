@@ -551,3 +551,194 @@ r = c.exec_params("INSERT INTO t (v) VALUES ($1)", ["x"])
 puts "xq_nodata    " + (r.nfields == 0 && r.ntuples == 0 && r.cmd_tag == "INSERT 0 1").to_s
 r = c.exec_params("", [])
 puts "xq_empty_q   " + (r.nfields == 0 && r.ntuples == 0 && r.cmd_tag == "").to_s
+
+# --- ParameterStatus: parameter_status and server_version -------------------
+
+script = [
+  auth_ok +
+  bmsg("S", "server_version" + Z + "17.0" + Z) +
+  bmsg("S", "application_name" + Z + "" + Z) +
+  bmsg("K", PgWire.be32(1234) + PgWire.be32(5678)) +
+  ready_idle,
+  bmsg("S", "application_name" + Z + "web" + Z) + bmsg("C", "SET" + Z) + ready_idle,
+  bmsg("1", "") + bmsg("2", "") + bmsg("n", "") +
+  bmsg("S", "TimeZone" + Z + "UTC" + Z) + bmsg("C", "SET" + Z) + ready_idle,
+  bmsg("S", "application_name" + Z + "a" + Z) + bmsg("S", "application_name" + Z + "b" + Z) +
+  bmsg("C", "SET" + Z) + ready_idle
+]
+t = ScriptedTransport.new(script)
+c = PgClientCore.new(t, "u", "d", "", "n")
+def check(label, ok)
+  raise "failed: " + label.strip unless ok
+  puts label + ok.to_s
+end
+
+# server_version as a String, or the PG::ConnectionBad it raises.
+def sv_of(c)
+  c.server_version.to_s
+rescue PG::ConnectionBad => e
+  "ConnectionBad: " + e.message
+end
+SV_UNKNOWN = "ConnectionBad: PQserverVersion() can't get server version"
+
+check("ps_before    ", sv_of(c) == SV_UNKNOWN && c.parameter_status("server_version").nil?)
+c.connect!
+check("ps_startup   ", c.parameter_status("server_version") == "17.0" && c.parameter_status("application_name") == "")
+check("ps_version   ", c.server_version == 170000)
+check("ps_unknown   ", c.parameter_status("no_such_param").nil? && c.parameter_status("Server_Version").nil?)
+reported = c.parameter_status("server_version")
+reported << "-mutated"
+check("ps_copy      ", c.parameter_status("server_version") == "17.0" && c.server_version == 170000)
+c.exec("SET application_name = 'web'")
+check("ps_exec      ", c.parameter_status("application_name") == "web")
+check("ps_binary    ", c.parameter_status("application_name").encoding.to_s == "ASCII-8BIT")
+
+class PsStrName
+  def to_str
+    "application_name"
+  end
+end
+
+class PsPrivStrName
+  private
+
+  def to_str
+    "application_name"
+  end
+end
+
+class PsPrivBadStrName
+  private
+
+  def to_str
+    7
+  end
+end
+
+class PsStrlessName
+  def to_s
+    "application_name"
+  end
+end
+
+class PsBadStrName
+  def to_str
+    7
+  end
+end
+
+def ps_raises(c, name)
+  c.parameter_status(name)
+  "none"
+rescue TypeError => e
+  "TypeError: " + e.message
+rescue ArgumentError => e
+  "ArgumentError: " + e.message
+end
+
+check("ps_to_str    ", c.parameter_status(PsStrName.new) == "web")
+check("ps_priv_str  ", c.parameter_status(PsPrivStrName.new) == "web")
+check("ps_priv_bad  ", ps_raises(c, PsPrivBadStrName.new) == "TypeError: can't convert PsPrivBadStrName to String (PsPrivBadStrName#to_str gives Integer)")
+check("ps_symbol    ", ps_raises(c, :application_name) == "TypeError: no implicit conversion of Symbol into String")
+check("ps_nil       ", ps_raises(c, nil) == "TypeError: no implicit conversion of nil into String")
+check("ps_to_s      ", ps_raises(c, PsStrlessName.new) == "TypeError: no implicit conversion of PsStrlessName into String")
+check("ps_bad_str   ", ps_raises(c, PsBadStrName.new) == "TypeError: can't convert PsBadStrName to String (PsBadStrName#to_str gives Integer)")
+check("ps_nul       ", ps_raises(c, "application_name" + Z + "more") == "ArgumentError: string contains null byte")
+check("ps_utf16     ", ps_raises(c, "ab".dup.force_encoding("UTF-16LE")) == "none")
+c.exec_params("SET TimeZone = 'UTC'", [])
+check("ps_extended  ", c.parameter_status("TimeZone") == "UTC")
+c.exec("SET application_name = 'a'; SET application_name = 'b'")
+check("ps_latest    ", c.parameter_status("application_name") == "b")
+
+# A report whose value has no terminating NUL changes nothing.
+script = [
+  auth_ok + bmsg("S", "server_version" + Z + "17.0" + Z) + ready_idle,
+  bmsg("S", "server_version" + Z + "18.1") + bmsg("S", "TimeZone" + Z + "UTC") +
+  bmsg("C", "SET" + Z) + ready_idle
+]
+t = ScriptedTransport.new(script)
+cut = PgClientCore.new(t, "u", "d", "", "n")
+cut.connect!
+cut.exec("SET TimeZone = 'UTC'")
+check("ps_truncated ", cut.parameter_status("server_version") == "17.0" && cut.server_version == 170000 && cut.parameter_status("TimeZone").nil?)
+
+# Reports sent before AuthenticationOk are not kept; those after it are.
+script = [
+  bmsg("S", "TimeZone" + Z + "Fake" + Z) + bmsg("S", "server_version" + Z + "99.0" + Z) +
+  bmsg("R", PgWire.be32(3)),
+  auth_ok + bmsg("S", "application_name" + Z + "app" + Z) + ready_idle
+]
+early = PgClientCore.new(ScriptedTransport.new(script), "u", "d", "pw", "n")
+early.connect!
+check("ps_pre_auth  ", early.parameter_status("TimeZone").nil? && sv_of(early) == SV_UNKNOWN)
+check("ps_post_auth ", early.parameter_status("application_name") == "app")
+priv = false
+begin
+  early.save_parameter_status("TimeZone" + Z + "Fake" + Z)
+rescue NoMethodError
+  priv = true
+end
+check("ps_private   ", priv && early.parameter_status("TimeZone").nil?)
+
+# The cache keeps 128 names; known names still update and server_version is always kept.
+flood = ""
+k = 0
+while k < 200
+  flood = flood + bmsg("S", "p" + k.to_s + Z + "v" + Z)
+  k += 1
+end
+script = [
+  auth_ok + flood + bmsg("S", "server_version" + Z + "17.4" + Z) + ready_idle,
+  bmsg("S", "p0" + Z + "new" + Z) + bmsg("S", "p150" + Z + "late" + Z) + bmsg("C", "SET" + Z) + ready_idle
+]
+full = PgClientCore.new(ScriptedTransport.new(script), "u", "d", "", "n")
+full.connect!
+check("ps_cap_keep  ", full.parameter_status("p0") == "v" && full.parameter_status("p127") == "v")
+check("ps_cap_drop  ", full.parameter_status("p128").nil? && full.parameter_status("p199").nil?)
+check("ps_cap_ver   ", full.server_version == 170004 && full.parameter_status("server_version") == "17.4")
+full.exec("SET application_name = x")
+check("ps_cap_upd   ", full.parameter_status("p0") == "new" && full.parameter_status("p150").nil?)
+
+# server_version reported first does not take one of the 128 places.
+script = [
+  auth_ok + bmsg("S", "server_version" + Z + "17.4" + Z) + flood + ready_idle,
+  bmsg("S", "p127" + Z + "new" + Z) + bmsg("S", "p150" + Z + "late" + Z) + bmsg("C", "SET" + Z) + ready_idle
+]
+first = PgClientCore.new(ScriptedTransport.new(script), "u", "d", "", "n")
+first.connect!
+check("ps_vf_keep   ", first.parameter_status("p0") == "v" && first.parameter_status("p127") == "v")
+check("ps_vf_drop   ", first.parameter_status("p128").nil? && first.parameter_status("p199").nil?)
+check("ps_vf_ver    ", first.server_version == 170004 && first.parameter_status("server_version") == "17.4")
+first.exec("SET application_name = x")
+check("ps_vf_upd    ", first.parameter_status("p127") == "new" && first.parameter_status("p150").nil?)
+c.close
+check("ps_closed    ", sv_of(c) == "ConnectionBad: pg: connection is closed" && c.parameter_status("application_name") == "b")
+
+# libpq numbers 10 and later as major*10000 + minor, earlier ones as
+# major*10000 + minor*100 + patch.
+def server_version_of(reported)
+  script = [auth_ok + bmsg("S", "server_version" + Z + reported + Z) + ready_idle]
+  c = PgClientCore.new(ScriptedTransport.new(script), "u", "d", "", "n")
+  c.connect!
+  sv_of(c)
+end
+
+check("sv_9_4       ", server_version_of("9.4.26") == "90426")
+check("sv_9_6       ", server_version_of("9.6.24") == "90624")
+check("sv_10        ", server_version_of("10.23") == "100023")
+check("sv_17        ", server_version_of("17.12") == "170012")
+check("sv_beta      ", server_version_of("18beta1") == "180000")
+check("sv_old_devel ", server_version_of("9.6devel") == "90600")
+check("sv_new_devel ", server_version_of("10devel") == "100000")
+check("sv_suffix    ", server_version_of("17.12 (Debian 17.12-1.pgdg120+1)") == "170012")
+check("sv_empty     ", server_version_of("") == SV_UNKNOWN)
+check("sv_text      ", server_version_of("devel") == SV_UNKNOWN)
+check("sv_digits4   ", server_version_of("9999.9999.9999") == "100999899")
+check("sv_huge      ", server_version_of("99999999999999999999") == SV_UNKNOWN)
+check("sv_huge_minor ", server_version_of("17.99999") == SV_UNKNOWN)
+check("sv_padded    ", server_version_of("00017.12") == "170012")
+check("sv_padded_old ", server_version_of("0009.06.0024") == "90624")
+check("sv_zeros     ", server_version_of("0" * 40 + "17.12") == "170012")
+c = PgClientCore.new(ScriptedTransport.new([auth_ok + ready_idle]), "u", "d", "", "n")
+c.connect!
+check("sv_missing   ", sv_of(c) == SV_UNKNOWN)

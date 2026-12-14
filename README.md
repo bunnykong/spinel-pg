@@ -65,6 +65,7 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | Result column type OIDs (`ftype`) | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
 | Query batches keep the final command's result | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
 | `cmd_tuples` and `cmd_status`, as the pg gem has them | Shipped | [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22) |
+| `server_version` and `parameter_status` | In review | [#30](https://github.com/roundhouse-rb/spinel-pg/pull/30) |
 | Client-streaming `COPY` refused clearly, and the connection stays usable | In review | [#23](https://github.com/roundhouse-rb/spinel-pg/pull/23) |
 | Client-streaming `COPY` (`FROM STDIN`, `TO STDOUT`) | Planned | |
 | Query cancel | Planned | |
@@ -202,6 +203,8 @@ conn.exec_prepared("by_id", ["2"]).getvalue(0, 0)   # => "bob"
 conn.close_prepared("by_id")
 
 conn.transaction_status   # => PG::PQTRANS_IDLE (or _INTRANS, _INERROR)
+conn.server_version       # => 180001 (18.1, numbered as PQserverVersion)
+conn.parameter_status("TimeZone")   # => "UTC" (nil if the server never reported it)
 ```
 
 A host that starts with `/` is the directory of the server's unix socket,

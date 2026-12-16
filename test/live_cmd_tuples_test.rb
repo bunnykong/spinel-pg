@@ -1,6 +1,7 @@
 # Command status and tuple counts on real PostgreSQL; a committed Spinel
 # snapshot. Owns a throwaway UTF8/C-locale trust server on a private port.
 require "pg"
+require_relative "support/local_server"
 require_relative "support/cmd_tuples_cases"
 
 module CmdTuplesShell

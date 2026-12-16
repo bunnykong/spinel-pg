@@ -45,7 +45,8 @@ class PgConnInfo
   # Settings this client can't honor yet, with the values it can (none:
   # the setting must be unset). libpq's default is always among them;
   # replication and client_encoding compare without case.
-  LIMITS = ("sslmode=disable,allow,prefer sslnegotiation=postgres sslcertmode=disable,allow " +
+  SSLMODE_LIMIT = "sslmode=disable,allow,prefer"
+  LIMITS = (SSLMODE_LIMIT + " sslnegotiation=postgres sslcertmode=disable,allow " +
     "gssencmode=disable,prefer channel_binding=disable,prefer target_session_attrs=any " +
     "min_protocol_version=3.0 max_protocol_version=3.0,3.2,latest load_balance_hosts=disable,random " +
     "replication=false,f,off,no,n,0 client_encoding=" + UTF8_NAMES + " " +
@@ -176,11 +177,17 @@ class PgConnInfo
 
   # -- resolved for a connection --------------------------------------------
 
+  # As in libpq, even an empty PGSSLMODE takes precedence over PGREQUIRESSL.
+  def requiressl_fallback?(env)
+    env == "PGSSLMODE" && !ENV.key?(env) && ENV.fetch("PGREQUIRESSL", "").start_with?("1")
+  end
+  private :requiressl_fallback?
+
   # Given, or in the environment, even as "".
   def present?(key)
     i = slot(key)
     env = KEYWORDS[i * 2 + 1]
-    @given[i] == 1 || (env != "-" && ENV.key?(env))
+    @given[i] == 1 || (env != "-" && ENV.key?(env)) || requiressl_fallback?(env)
   end
 
   # Given, else the environment, else "" (libpq's default applies).
@@ -188,6 +195,7 @@ class PgConnInfo
     i = slot(key)
     return @vals[i] if @given[i] == 1
     env = KEYWORDS[i * 2 + 1]
+    return "require" if requiressl_fallback?(env)
     env == "-" ? "" : ENV.fetch(env, "")
   end
 
@@ -278,22 +286,30 @@ class PgConnInfo
     out
   end
 
-  # Refuse, before any socket opens, what this client can't honor yet.
+  # The five-argument form checks only sslmode from the environment.
+  def check_sslmode!
+    check_limit!(SSLMODE_LIMIT)
+  end
+
   # Values are never repeated: a password's raw "&" and "=" can put its
   # tail into any setting.
+  def check_limit!(limit)
+    eq = limit.index("=").to_i
+    key = limit[0, eq]
+    return if !present?(key)
+    allowed = limit[eq + 1, limit.length - eq - 1]
+    v = setting(key)
+    v = v.downcase if key == "replication" || key == "client_encoding"
+    raise_bad(key + " is empty") if v == "" && NOT_EMPTY.include?(key)
+    return if v == "" || allowed.split(",").include?(v)
+    raise_bad(key + " is not supported yet") if allowed == ""
+    raise_bad("this " + key + " value is not supported yet (supported: " + allowed + ")" + tls_note(key))
+  end
+  private :check_limit!
+
+  # Refuse, before any socket opens, what this client can't honor yet.
   def check!
-    LIMITS.each do |limit|
-      eq = limit.index("=").to_i
-      key = limit[0, eq]
-      next if !present?(key)
-      allowed = limit[eq + 1, limit.length - eq - 1]
-      v = setting(key)
-      v = v.downcase if key == "replication" || key == "client_encoding"
-      raise_bad(key + " is empty") if v == "" && NOT_EMPTY.include?(key)
-      next if v == "" || allowed.split(",").include?(v)
-      raise_bad(key + " is not supported yet") if allowed == ""
-      raise_bad("this " + key + " value is not supported yet (supported: " + allowed + ")" + tls_note(key))
-    end
+    LIMITS.each { |limit| check_limit!(limit) }
     if setting("sslrootcert") == "system"
       raise_bad("sslrootcert=system is not supported yet" + tls_note("ssl"))
     end

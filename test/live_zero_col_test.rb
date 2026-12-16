@@ -2,6 +2,7 @@
 # snapshot whose expected output matches pg 1.6.3 on libpq 18.
 # Owns a throwaway UTF8/C-locale trust server on a private port.
 require "pg"
+require_relative "support/local_server"
 
 module ZeroColShell
   ffi_func :sp_net_shell_capture, [:str, :int], :binstr

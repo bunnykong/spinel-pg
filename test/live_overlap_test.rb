@@ -4,6 +4,7 @@
 # that held the worker would take 1.2 s, one that parks only its green
 # thread takes 0.3 s.
 require "pg"
+require_relative "support/local_server"
 
 ENV["SPINEL_WORKERS"] = "1"
 

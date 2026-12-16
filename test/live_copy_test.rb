@@ -5,6 +5,7 @@
 require "socket"
 require "tmpdir"
 require "pg"
+require_relative "support/local_server"
 require_relative "support/copy_cases"
 
 module CopyShell

@@ -109,6 +109,35 @@ CONNINFO_CASES = [
   "user=usér password=pässword", "user=[usér] password=[pässword]",
 ]
 
+# One option as a string and as a keyword, the PG* variables, then
+# sslmode. "" leaves libpq's default of "prefer" in effect. An empty
+# sslmode is refused. Unlike requiressl=0, PGREQUIRESSL=0 sets no mode.
+CONNINFO_SSLMODE = [
+  "host=db", "", "",
+  "host=db", "PGREQUIRESSL=1", "require",
+  "host=db", "PGREQUIRESSL=1x", "require",
+  "host=db", "PGREQUIRESSL=0", "",
+  "host=db", "PGREQUIRESSL=", "",
+  "host=db", "PGREQUIRESSL=1;PGSSLMODE=disable", "disable",
+  "host=db", "PGREQUIRESSL=1x;PGSSLMODE=allow", "allow",
+  "host=db", "PGREQUIRESSL=0;PGSSLMODE=require", "require",
+  "host=db", "PGREQUIRESSL=;PGSSLMODE=require", "require",
+  "host=db", "PGREQUIRESSL=1;PGSSLMODE=", "refused",
+  "sslmode=disable", "PGREQUIRESSL=1", "disable",
+  "requiressl=0", "PGREQUIRESSL=1", "prefer",
+  "sslmode=", "PGREQUIRESSL=1", "refused",
+  "requiressl=", "PGREQUIRESSL=1", "prefer",
+  "sslmode=require", "PGREQUIRESSL=0;PGSSLMODE=disable", "require",
+  "requiressl=1", "PGREQUIRESSL=0;PGSSLMODE=disable", "require",
+]
+
+def conninfo_set_env(vars)
+  vars.split(";").each do |pair|
+    eq = pair.index("=").to_i
+    ENV[pair[0, eq]] = pair[eq + 1, pair.length - eq - 1]
+  end
+end
+
 # Settings resolved for a connection: a string, the PG* variables set
 # for it ("NAME=value;..."), then what libpq 18 resolves. host is what
 # PQhost reports (host, else hostaddr, else the socket directory);

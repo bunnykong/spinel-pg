@@ -31,9 +31,29 @@ begin
 
   # Spinel-pg only: the positional form, and what is refused before any
   # socket opens (libpq would try these).
+  ENV["PGREQUIRESSL"] = "1"
+  live_try("requiressl  ", "postgresql://spinel_test:" + PW_URI + "@127.0.0.1:" + PORT.to_s + "/postgres")
+  ENV.delete("PGREQUIRESSL")
+  ["PGREQUIRESSL", "PGSSLMODE"].each do |key|
+    ENV[key] = key == "PGREQUIRESSL" ? "1" : "verify-full"
+    msg = ""
+    begin
+      PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW).close
+    rescue PG::ConnectionBad => e
+      msg = e.message
+    end
+    puts "five_refused " + key + " " + msg.include?("TLS is not implemented").to_s
+    ENV.delete(key)
+  end
+  # PGSSLMODE wins. The other environment settings still have no effect.
+  ENV["PGSSLMODE"] = "disable"
+  ENV["PGREQUIRESSL"] = "1"
+  ENV["PGAPPNAME"] = "ignored"
+  ENV["PGSERVICE"] = "ignored"
   c = PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW)
   puts "positional   " + c.exec("SELECT current_user").getvalue(0, 0).to_s + " app=" + c.exec("SHOW application_name").getvalue(0, 0).to_s
   c.close
+  live_clear_env
   c = PG.connect("127.0.0.1", PORT, "postgres", "spinel_test", PW, application_name: "five")
   puts "five_and_kw  app=" + c.exec("SHOW application_name").getvalue(0, 0).to_s
   c.close

@@ -26,8 +26,9 @@ module PG
   #   PG.connect(url) { |conn| ... }   # closes conn, returns the block's value
   #
   # Keywords override the arguments; PG* variables fill what neither
-  # gives (pg/conninfo.rb). Five positional arguments alone read no
-  # environment, as before.
+  # gives (pg/conninfo.rb). libpq has no five-argument form. For ours
+  # we check only PGSSLMODE and its fallback PGREQUIRESSL so we can
+  # refuse a connection that requires TLS.
   def self.connect(*args, **settings, &block)
     c = start(args, settings)
     return c if block.nil?
@@ -49,7 +50,9 @@ module PG
     if args.length == 5 && settings.empty? && !args[4].is_a?(Hash)
       none = [""]
       none.delete_at(0)
-      port = PgConnInfo.new.set("port", args[1].to_s).port
+      info = PgConnInfo.new.set("port", args[1].to_s)
+      info.check_sslmode!
+      port = info.port
       return open_client(PgTransport.new(args[0].to_s, port), args[3].to_s, args[2].to_s, args[4].to_s, none, args[0].to_s, port)
     end
     info = PgConnInfo.from_args(args, settings)

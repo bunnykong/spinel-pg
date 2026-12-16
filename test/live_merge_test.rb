@@ -1,5 +1,6 @@
 # MERGE command status and tuple counts. Needs PostgreSQL 15 or newer.
 require "pg"
+require_relative "support/local_server"
 require_relative "support/cmd_tuples_cases"
 
 module MergeShell

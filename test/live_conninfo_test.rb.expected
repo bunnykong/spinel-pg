@@ -31,6 +31,9 @@ sslmode_allow   app=allow tz=Etc/UTC search_path="$user", public via=127.0.0.1 u
 sslmode_prefer  app=prefer tz=Etc/UTC search_path="$user", public via=127.0.0.1 user=spinel_test db=postgres
 sslmode_require refused
 wrong_pw     refused
+requiressl   refused
+five_refused PGREQUIRESSL true
+five_refused PGSSLMODE true
 positional   spinel_test app=
 five_and_kw  app=five
 block_closes true

@@ -2,12 +2,12 @@
 
 **A PostgreSQL client in plain Ruby that [Spinel](https://github.com/matz/spinel) compiles to native code. It links no libpq.**
 
-Spinel compiles Ruby ahead of time and can't load CRuby's C extensions, so its programs can't use the `pg` gem. A stack can bind libpq through FFI instead, as Snails and Tep do. spinel-pg speaks PostgreSQL's wire protocol in Ruby, so the binary needs no C client library at all. The goal is one production-grade driver that every Ruby stack on Spinel can share.
+Spinel compiles Ruby ahead of time. Its programs can't load the `pg` gem's compiled CRuby extension. A stack can bind libpq through FFI instead, as Snails 1.5 and Tep 0.12 do. spinel-pg speaks PostgreSQL's wire protocol in Ruby, so the binary needs no C client library at all. The goal is one production-grade driver that every Ruby stack on Spinel can share.
 
 **What works today, on main:**
 - It connects over TCP or a unix socket. Unix sockets, `cmd_tuples`, `cmd_status` and `PG.parse_conninfo` are on main, but not in the v0.2.0 tag.
-- There is no TLS yet, so a service that requires it can be reached only through a local TLS proxy.
-- `PG.connect` takes positional arguments, and results come back as text.
+- There is no TLS yet. Use a local TLS proxy for a service that requires it.
+- `PG.connect` takes positional arguments, a URI, a conninfo string, a Hash or keywords. Results come back as text.
 - The unit tests also run on CRuby, and both runtimes must print the same.
 
 ## Install
@@ -19,7 +19,7 @@ Run `spin add pg --git https://github.com/roundhouse-rb/spinel-pg` to use main. 
 pg = { git = "https://github.com/roundhouse-rb/spinel-pg", ref = "v0.2.0" }
 ```
 
-The tag lacks unix sockets, `cmd_tuples` and `cmd_status`. Then:
+The five-argument form below works on both main and v0.2.0. Connection strings, `server_version` and `parameter_status` need main.
 
 ```ruby
 require "pg"
@@ -28,17 +28,22 @@ conn = PG.connect("127.0.0.1", 5432, "app", "app", "secret")
 conn.exec("SELECT 1").getvalue(0, 0)   # => "1"
 ```
 
-[Usage](#usage) has the full API.
+See [Usage](#usage) for queries and results on main.
 
 ## Progress
 
-**Toward production: 15 shipped, 1 in review, 5 next, 9 planned, 2 not planned.**
+**Toward production: 19 shipped, 0 in review, 4 next, 9 planned, 2 not planned.**
 
-Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also updates it here.
+Updated 2026-12-16, with main at [`b6703be5`](https://github.com/roundhouse-rb/spinel-pg/commit/b6703be5a9037379714cc2ed6076a1ca5abb9502). If your PR changes a row, update it here too.
 
-- **Shipped** means merged to main. The last tag is v0.2.0 (Oct 17), and Roundhouse pins it, so the work merged since then hasn't reached Roundhouse's users yet. That work is [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)–[#15](https://github.com/roundhouse-rb/spinel-pg/pull/15), [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21), [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22), [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) and [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27).
-- **Tested on** Spinel `862f66d19` with PostgreSQL 18.3: 18 of 18 tests pass. PostgreSQL 17.12 passed 15 of 15 before [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) and [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) added tests.
-- **On CRuby 4.0.7,** the 11 unit tests also pass, with and without frozen string literals (22 of 22). `script/matrix` prints these counts.
+- **Shipped** means merged to main. Roundhouse still pins the last tag, [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) (Oct 17), in the Spinel apps it generates for PostgreSQL.
+- **Since v0.2.0**
+  - The client raises `PG::ConnectionBad` on queries after connection loss ([#11](https://github.com/roundhouse-rb/spinel-pg/pull/11)), connects over unix sockets ([#13](https://github.com/roundhouse-rb/spinel-pg/pull/13)) and closes the socket on failed startup ([#15](https://github.com/roundhouse-rb/spinel-pg/pull/15)). It keeps passwords out of `inspect` and `pp` ([#21](https://github.com/roundhouse-rb/spinel-pg/pull/21)) and refuses an early `AuthenticationOk` during SCRAM ([#29](https://github.com/roundhouse-rb/spinel-pg/pull/29)).
+  - `PG.parse_conninfo` reads connection strings ([#24](https://github.com/roundhouse-rb/spinel-pg/pull/24)). `PG.connect` accepts them and sends startup options ([#26](https://github.com/roundhouse-rb/spinel-pg/pull/26)). Connections report `server_version` and `parameter_status` ([#30](https://github.com/roundhouse-rb/spinel-pg/pull/30)).
+  - Results check `getvalue` indexes ([#14](https://github.com/roundhouse-rb/spinel-pg/pull/14)), report command status and row counts ([#22](https://github.com/roundhouse-rb/spinel-pg/pull/22)) and decode rows in one pass ([#27](https://github.com/roundhouse-rb/spinel-pg/pull/27)). Client-streaming `COPY` raises an error ([#23](https://github.com/roundhouse-rb/spinel-pg/pull/23)).
+  - Tests cover overlapping waits ([#12](https://github.com/roundhouse-rb/spinel-pg/pull/12)) and split the `MERGE` cases by server version ([#28](https://github.com/roundhouse-rb/spinel-pg/pull/28)). We added this tracker and a contributor guide ([#25](https://github.com/roundhouse-rb/spinel-pg/pull/25)) and documented how to repeat the comparison helpers ([#31](https://github.com/roundhouse-rb/spinel-pg/pull/31)).
+- **Tested on** PostgreSQL 18.3, 19.0 and 17.11 with Spinel [`d1a8ac1fa5`](https://github.com/matz/spinel/commit/d1a8ac1fa530308edfced499f4556adccb4420fa) and spinel-pg `b6703be5` on 2026-12-16. `spin test` passed all 23 test files on each server, with no skips.
+- **On CRuby 4.0.7,** the 12 unit tests also pass, with and without frozen string literals (24 of 24). `script/matrix` prints these counts.
 
 ### Connecting
 
@@ -48,13 +53,13 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | Unix sockets, when the host is a directory | Shipped | [#13](https://github.com/roundhouse-rb/spinel-pg/pull/13) |
 | Trust, cleartext and SCRAM-SHA-256 auth | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
 | Connection strings: `postgres://` URIs and `key=value`, read as libpq 18 reads them | Shipped | [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) |
-| `PG.connect` with a URI, conninfo string, Hash or keywords | Next | [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16) |
-| Refuse `AuthenticationOk` inside a SCRAM exchange | In review | |
-| Stricter SCRAM: refuse what libpq refuses | Next | |
-| TLS: `sslmode` up to `verify-full`, `sslrootcert`, SNI, hostname checks | Next | |
-| TLS extras: channel binding, client certificates, direct negotiation | Planned | |
-| Connect timeout and TCP keepalives | Planned | |
-| MD5 passwords | Not planned | PostgreSQL 18 deprecates them |
+| `PG.connect` with a URI, conninfo string, Hash or keywords | Shipped | [#26](https://github.com/roundhouse-rb/spinel-pg/pull/26) |
+| Refuse `AuthenticationOk` inside a SCRAM exchange | Shipped | [#29](https://github.com/roundhouse-rb/spinel-pg/pull/29) |
+| Stricter SCRAM: refuse what libpq refuses | Next | [Current exchange](pg/scram.rb) |
+| TLS: `sslmode` up to `verify-full`, `sslrootcert`, SNI, hostname checks | Next | [Current limits](#connection-strings) |
+| TLS extras: channel binding, client certificates, direct negotiation | Planned | [Current limits](#connection-strings) |
+| Connect timeout and TCP keepalives | Planned | [Current limits](#connection-strings) |
+| MD5 passwords | Not planned | [PostgreSQL 18 deprecates them](https://www.postgresql.org/docs/18/release-18.html) |
 
 ### Querying
 
@@ -65,12 +70,12 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | Result column type OIDs (`ftype`) | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
 | Query batches keep the final command's result | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
 | `cmd_tuples` and `cmd_status`, as the pg gem has them | Shipped | [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22) |
-| `server_version` and `parameter_status` | In review | [#30](https://github.com/roundhouse-rb/spinel-pg/pull/30) |
-| Client-streaming `COPY` refused clearly, and the connection stays usable | In review | [#23](https://github.com/roundhouse-rb/spinel-pg/pull/23) |
-| Client-streaming `COPY` (`FROM STDIN`, `TO STDOUT`) | Planned | |
-| Query cancel | Planned | |
-| `LISTEN` and `NOTIFY` | Planned | |
-| Binary results and typed parameters | Planned | |
+| `server_version` and `parameter_status` | Shipped | [#30](https://github.com/roundhouse-rb/spinel-pg/pull/30) |
+| Refuse client-streaming `COPY` and drain the reply | Shipped | [#23](https://github.com/roundhouse-rb/spinel-pg/pull/23) |
+| Client-streaming `COPY` (`FROM STDIN`, `TO STDOUT`) | Planned | [Current behavior](#server-errors) |
+| Query cancel | Planned | [Cancel keys in #20](https://github.com/roundhouse-rb/spinel-pg/issues/20) |
+| `LISTEN` and `NOTIFY` | Planned | [Current limits](#v01-exclusion-ledger) |
+| Binary results and typed parameters | Planned | [Current limits](#v01-exclusion-ledger) |
 | Single-pass row decoding: faster multi-row reads, fewer allocations | Shipped | [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) |
 | Pipelined prepare and execute | Planned | [#19](https://github.com/roundhouse-rb/spinel-pg/issues/19) |
 
@@ -79,8 +84,8 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | Capability | Status | Where |
 | --- | --- | --- |
 | SQLSTATE error classes in the pg gem's hierarchy, with all 18 diagnostic fields | Shipped | [v0.2.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.2.0) |
-| A lost connection raises `PG::ConnectionBad` and refuses later calls | Shipped | [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11), [#15](https://github.com/roundhouse-rb/spinel-pg/pull/15) |
-| Passwords, nonces and keys kept out of `inspect`, `pp` and `Marshal` | Shipped | [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21) |
+| A lost connection raises `PG::ConnectionBad` on later queries. Failed startup closes the socket | Shipped | [#11](https://github.com/roundhouse-rb/spinel-pg/pull/11), [#15](https://github.com/roundhouse-rb/spinel-pg/pull/15) |
+| Connections keep passwords, nonces and keys out of `inspect`, `pp` and post-startup `Marshal.dump` | Shipped | [#21](https://github.com/roundhouse-rb/spinel-pg/pull/21) |
 | `getvalue` with a bad index raises `ArgumentError` | Shipped | [#14](https://github.com/roundhouse-rb/spinel-pg/pull/14) |
 
 ### Runtimes
@@ -89,10 +94,10 @@ Updated 2026-11-29, with main at `edefa2e`. Every PR that changes a row also upd
 | --- | --- | --- |
 | Unit tests run on CRuby too, and must print the same | Shipped | [v0.1.0](https://github.com/roundhouse-rb/spinel-pg/tree/v0.1.0) |
 | Cooperative transports for fiber schedulers | Next | [#18](https://github.com/roundhouse-rb/spinel-pg/issues/18) |
-| Sockets and TLS from Spinel's own `socket` and `openssl` libraries | Next | |
+| Sockets and TLS from Spinel's own `socket` and `openssl` libraries | Next | [Current bindings](pg/sock.rb) |
 | RBS signatures; `PG::Connection` and `PG::Result` names | Planned | [#20](https://github.com/roundhouse-rb/spinel-pg/issues/20) |
-| PostgreSQL 19 in the test matrix | Planned | |
-| Encodings other than UTF-8 | Not planned | UTF-8 only; open an issue if you need another |
+| PostgreSQL 19 in the default test matrix | Planned | [`script/matrix`](script/matrix) |
+| Encodings other than UTF-8 | Not planned | [UTF-8 only](#v01-exclusion-ledger). Open an issue if you need another |
 
 ## Where it runs
 
@@ -131,7 +136,7 @@ The same Conduit API on each stack, in requests per second (higher is better):
 
 **Against libpq, the app's JSON rendering accounts for 37–60% of the list-read gap.** A quiet-host rerun held one Spinel Rails build fixed, with the same Roundhouse, Spinel and emitted app, and swapped only spinel-pg. It also ran an October build of the same app on libpq. Requests per second, median of two rounds:
 
-| Workload | spinel-pg main | Row decoding, #27 | October build on libpq |
+| Workload | spinel-pg `33e58a3` | Row decoding, #27 | October build on libpq |
 | --- | ---: | ---: | ---: |
 | `list_anonymous` | 2,626 | 2,776 | 5,272 |
 | `list_signed_in` | 2,403 | 2,524 | 4,936 |
@@ -141,35 +146,35 @@ The same Conduit API on each stack, in requests per second (higher is better):
 | `comments` | 6,353 | 6,815 | 13,121 |
 | `tags` | 7,003 | 6,972 | 6,411 |
 
-- **The driver's share:** single-pass row decoding ([#27](https://github.com/roundhouse-rb/spinel-pg/pull/27), merged) lifts the app's reads by 4–7%, and lowers its peak memory.
-- **The app's share:** on six of the seven reads, the October build on libpq serves 1.6–2.7× the requests, even while sending as many SQL statements or more; on `tags` it serves 0.92×. A second quiet-host run held everything else fixed and gave today's emitted app Spinel's C `JSON.generate` for its JSON rendering. That closed 37–60% of the gap on the four list reads. What remains tracks the statements per request, and the app's runtime prepares each statement on its first use. No run has put libpq under today's app build yet, so the driver's share of the remainder isn't measured.
-- **The driver alone:** in a single program running the same queries, #27's decoding is 7–12% faster than a libpq shim on a 20-row list and 20–23% faster on a 500-row scan.
-- **Conditions:** PostgreSQL 17, each app limited to 2 CPUs and 1 GiB, 16 virtual users, and host load under 7. Writes vary too much between rounds to compare.
+- **The driver's share.** Single-pass row decoding ([#27](https://github.com/roundhouse-rb/spinel-pg/pull/27)) raised throughput by 4–7% on six reads and lowered the app's peak memory. On `tags`, throughput fell by less than 1%.
+- **The app's share.** On those six reads, the October build on libpq served 1.6–2.7× the requests of the November build on `33e58a3`, even while sending as many SQL statements or more. On `tags` it served 0.92×. A separate run changed the November build's JSON rendering to use Spinel's C `JSON.generate` and skip unnecessary HTML escaping. That closed 37–60% of the gap on the four list reads. Reads with several SQL statements still trailed the October build. Each connection in the November build prepared cached reads on first use. We didn't run that build with libpq, so the driver's share of the remainder isn't measured.
+- **The driver alone.** One program ran the same queries through both drivers on PostgreSQL 18.3. [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) reported that spinel-pg took 7–12% less time than Tep's libpq shim on a 20-row list and 20–23% less on a 500-row scan.
+- **Conditions for the table.** PostgreSQL 17, each app limited to 2 CPUs and 1 GiB, 16 virtual users, and host load under 7. Writes vary too much between rounds to compare.
 
 ## Principles
 
-1. **Plain Ruby, in CRuby's spelling.** Spinel compiles it and CRuby runs it, and the repo holds no C of its own. Sockets come from Spinel's runtime today; moving to its `socket` and `openssl` libraries is next.
+1. **Plain Ruby, in CRuby's spelling.** Spinel compiles the driver and CRuby runs the protocol tests. The repo holds no C of its own. Sockets come from Spinel's runtime today. Moving to its `socket` and `openssl` libraries is next.
 2. **libpq is the reference.** When a behavior is in doubt, do what libpq 18 does, and prove it with a test that runs both.
-3. **Fail closed.** A setting the client can't honor raises an error. It never quietly weakens the connection, as an ignored `sslmode` would.
+3. **Fail closed.** `PG.connect` rejects `sslmode` values `require`, `verify-ca` and `verify-full` before opening a socket. [Connection strings](#connection-strings) gives examples of settings we accept but don't apply yet.
 4. **Fix it where it belongs.** A gap in Spinel gets fixed in Spinel first. Workarounds here are temporary, and [Spinel notes](#spinel-notes) lists them.
-5. **Every claim has a live test.** The tests start throwaway PostgreSQL servers on private ports.
-6. **PostgreSQL 18 first.** 17 is supported. PostgreSQL 19, released Nov 19, 2026, isn't in the test matrix yet.
+5. **Test against real servers.** The live tests start throwaway PostgreSQL servers on private ports.
+6. **PostgreSQL 18 first.** We also test 19 and 17. `script/matrix` defaults to 18 and 17. Run `script/matrix --versions 18,19,17` for all three.
 
 ## What we've learned
 
 - **Matching libpq means matching its edge cases.** The connection-string parser in [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) agrees with libpq 18.1 on 100 table cases and on 120,000 fuzzed strings. Review found two inputs the parser accepted and libpq refuses, both NUL bytes: one after a bracketed IPv6 host, and one inside a `requiressl` value.
-- **Building the driver improves Spinel.** It surfaced two Spinel issues and one fix, all closed upstream:
-  - `String#include?` stopped at NUL bytes ([matz/spinel#1778](https://github.com/matz/spinel/issues/1778));
-  - `sp_crypto` couldn't take binary keys ([#1779](https://github.com/matz/spinel/issues/1779));
-  - a threaded program's unix socket was left non-blocking ([#11269](https://github.com/matz/spinel/pull/11269)).
+- **Building the driver improves Spinel.** Spinel fixed three problems we ran into here.
+  - `String#include?` stopped at NUL bytes ([matz/spinel#1778](https://github.com/matz/spinel/issues/1778)).
+  - `sp_crypto` couldn't take binary keys ([#1779](https://github.com/matz/spinel/issues/1779)).
+  - A unix-socket read blocked the worker in a threaded program ([#11269](https://github.com/matz/spinel/pull/11269)).
 
-  Two workarounds in [Spinel notes](#spinel-notes) still have no upstream issue.
-- **Real apps find real gaps.** Moving Snails and Tep onto spinel-pg filed [#16](https://github.com/roundhouse-rb/spinel-pg/issues/16)–[#20](https://github.com/roundhouse-rb/spinel-pg/issues/20):
-  - connection strings;
-  - `cmd_tuples`, since added in [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22);
-  - cooperative transports;
-  - hot-path speed;
-  - RBS signatures.
+  [Spinel notes](#spinel-notes) lists two workarounds for exception handling on older builds.
+- **Real apps find real gaps.** Moving the Snails and Tep builds of Conduit onto spinel-pg led us to file five issues.
+  - Connection strings ([#16](https://github.com/roundhouse-rb/spinel-pg/issues/16)), since added in [#24](https://github.com/roundhouse-rb/spinel-pg/pull/24) and [#26](https://github.com/roundhouse-rb/spinel-pg/pull/26).
+  - `cmd_tuples` ([#17](https://github.com/roundhouse-rb/spinel-pg/issues/17)), since added in [#22](https://github.com/roundhouse-rb/spinel-pg/pull/22).
+  - Cooperative transports ([#18](https://github.com/roundhouse-rb/spinel-pg/issues/18)).
+  - Faster queries ([#19](https://github.com/roundhouse-rb/spinel-pg/issues/19)). [#27](https://github.com/roundhouse-rb/spinel-pg/pull/27) covers row decoding.
+  - RBS signatures, class names and cancel keys ([#20](https://github.com/roundhouse-rb/spinel-pg/issues/20)).
 
 ## Get involved
 
@@ -204,8 +209,14 @@ conn.close_prepared("by_id")
 
 conn.transaction_status   # => PG::PQTRANS_IDLE (or _INTRANS, _INERROR)
 conn.server_version       # => 180001 (18.1, numbered as PQserverVersion)
-conn.parameter_status("TimeZone")   # => "UTC" (nil if the server never reported it)
+conn.parameter_status("TimeZone")   # => "UTC" (nil if not cached)
 ```
+
+`parameter_status` reads the latest value reported after authentication.
+The cache holds `server_version` and up to 128 other names. You can still
+read it after `close`, when the `server_version` method raises
+`PG::ConnectionBad`. The client ignores reports before `AuthenticationOk`
+([#32](https://github.com/roundhouse-rb/spinel-pg/issues/32)).
 
 A host that starts with `/` is the directory of the server's unix socket,
 as in libpq: `PG.connect("/tmp", 5432, ...)` opens `/tmp/.s.PGSQL.5432`.
@@ -255,22 +266,34 @@ PG.connect(ENV["DATABASE_URL"]) { |conn| conn.exec("SELECT 1") }   # closes conn
 ```
 
 Positional arguments follow the gem's order (host, port, options, tty,
-dbname, user, password; tty is ignored), except that five keep this
-client's order. Five alone read no environment, as before; with
-keywords they resolve like the other forms. As in the gem, a single
-string with no `=` or `://` is a host, and `nil` or `""` names the empty
-host, so `PG.connect(ENV["DATABASE_URL"])` with the variable unset uses
-the default socket, not `PGHOST`. A port may be an Integer or a String,
-read as libpq reads it: blanks, a sign and leading zeros are allowed.
+dbname, user, password), except that five keep this client's order.
+The client ignores tty. A trailing Hash overrides positional arguments
+and doesn't count toward the five. Keywords override both. Five alone
+read no environment. With a Hash or keywords they resolve like the
+other forms.
 
-What the arguments leave out comes from libpq's environment variables
+As in the gem, a single string with no `=` or `://` is a host, and `nil`
+or `""` names the empty host. With `DATABASE_URL` unset,
+`PG.connect(ENV["DATABASE_URL"])` ignores `PGHOST` and uses the default
+socket unless `PGHOSTADDR` supplies an address.
+A port may be an Integer or a String. As in libpq, blanks, a sign and
+leading zeros are allowed.
+
+When the client reads the environment, it fills in missing settings from
+the variables listed in [`pg/conninfo.rb`](pg/conninfo.rb)
 (`PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`,
-`PGAPPNAME`, `PGOPTIONS` and the rest of libpq's list), then from
-libpq's defaults: port 5432, the socket directory `/tmp`, the user from
-`$USER` (libpq asks the operating system), and a database named after
-the user. As in libpq, a setting given as an empty string counts as
+`PGAPPNAME`, `PGOPTIONS` and others), then uses its own defaults.
+These are port 5432, the socket directory `/tmp`,
+the user from `$USER` (or `postgres` if empty or unset), and a database
+named after the user. libpq asks the operating system for the user.
+As in libpq, a setting given as an empty string counts as
 given: `host=''` takes the default, not `PGHOST`. A `hostaddr`, which
 must be a numeric IP address, is where the client connects.
+
+The environment variable for `sslmode` is `PGSSLMODE`. The client ignores
+the deprecated `PGREQUIRESSL` variable ([#33](https://github.com/roundhouse-rb/spinel-pg/issues/33)). In a connection string,
+`requiressl=1` means `sslmode=require`. Five positional arguments alone
+read no environment, so `PGSSLMODE` doesn't apply to them.
 
 `options` and `application_name` travel in the StartupMessage, so
 `options: "-c TimeZone=UTC -c search_path=app,public"` costs no round
@@ -279,8 +302,8 @@ when empty, as in libpq; only when neither is set does
 `fallback_application_name` apply. The pg gem also fills
 `fallback_application_name` with the program's name; this client does not.
 
-These are refused with `PG::ConnectionBad` before any socket opens. The
-message names the setting, never its value:
+The client refuses the following settings with `PG::ConnectionBad` before
+opening a socket. The message names the setting.
 
 - `sslmode` `require`, `verify-ca` and `verify-full`, `sslnegotiation=direct`,
   `sslcertmode=require` and `sslrootcert=system`, because TLS is not
@@ -290,24 +313,24 @@ message names the setting, never its value:
 - An empty `sslmode`, `sslnegotiation`, `sslcertmode`, `gssencmode`,
   `channel_binding`, `target_session_attrs`, `min_protocol_version`,
   `max_protocol_version`, `load_balance_hosts` or `service`, given or in
-  the environment, as libpq refuses it. An empty setting never falls back
-  to a weaker default: `sslmode=''` with `PGSSLMODE=require` is refused.
-- Multi-host lists in `host`, `hostaddr` or `port`, and a `hostaddr` that
-  is not a numeric IP address.
-- `service` and `passfile` (and `PGSERVICE`, `PGPASSFILE`); `~/.pgpass` is
-  not read.
-- `require_auth`, `requirepeer`, `replication` other than false,
-  `target_session_attrs` other than `any`, `gssencmode` or
+  the environment, as libpq refuses it. For example, the client refuses
+  `sslmode=''` even with `PGSSLMODE=require`.
+- Multi-host lists in `host`, `hostaddr` or `port`, and hostnames such as
+  `localhost` in `hostaddr`.
+- `service` and a nonempty `passfile` (including `PGSERVICE` and
+  `PGPASSFILE`). The client doesn't read `~/.pgpass`.
+- Nonempty `require_auth` or `requirepeer`, `replication` other than
+  empty or false, `target_session_attrs` other than `any`, `gssencmode` or
   `channel_binding` set to `require`, `min_protocol_version` above 3.0,
   `max_protocol_version` other than 3.0, 3.2 or `latest`,
   `load_balance_hosts` other than `disable` or `random`, and
-  `client_encoding` other than UTF8 (in any case, or `UNICODE`), in its
-  own setting or through `options`.
+  `client_encoding` other than `UTF8`, `UTF-8`, `UTF_8` or `UNICODE` (in
+  any case). An empty `client_encoding` is allowed as a setting but
+  refused in `options`.
 
-Other libpq keywords are accepted and have no effect yet:
-`connect_timeout`, the keepalive settings, `tcp_user_timeout`, the GSS
-and OAuth settings, and the TLS file settings, which libpq also leaves
-unused without TLS.
+The client accepts `connect_timeout`, the keepalive settings,
+`tcp_user_timeout`, `scram_client_key`, `scram_server_key`, `sslsni` and the
+remaining GSS, OAuth and TLS file settings without applying them yet.
 
 `test/support/conninfo_cases.rb` holds 100 inputs, 15 resolution cases
 and 30 refused settings with libpq's answers; `test/conninfo_test.rb`
@@ -328,7 +351,7 @@ and the pg gem; `""` for empty queries, `prepare`, and `close_prepared`).
 pg gem over libpq 18's `PQcmdTuples`: it parses the count from `INSERT`,
 `SELECT` (including `CREATE TABLE AS`), `DELETE`, `UPDATE`, `FETCH`,
 `MERGE`, `MOVE`, and `COPY` tags, and returns `0` for DDL, transaction
-commands, empty queries, and any other or malformed tag. Counts above
+commands, empty queries, unrecognized tags and malformed counts. Counts above
 signed 64-bit `LONG_MAX` clamp to `9223372036854775807`, matching 64-bit
 pg's `strtol`.
 
@@ -417,7 +440,7 @@ the connection stays usable. `transaction_status` reports the server's
 state: on `PG::PQTRANS_INERROR`, recover with `ROLLBACK` or `ROLLBACK TO
 SAVEPOINT`. FATAL and PANIC errors raise at once without waiting for
 ReadyForQuery; non-localized severity (`V`) decides, with `S` as the fallback.
-Once the connection is lost, `ready?` is false and later calls raise
+Once the connection is lost, `ready?` is false and later queries raise
 `PG::ConnectionBad` without writing.
 
 Unsupported client-streaming `COPY` commands (`COPY ... FROM STDIN` and
@@ -437,20 +460,16 @@ to `PG::PQTRANS_INERROR` (for example `BEGIN; COPY t FROM STDIN`).
 
 ## Auth: trust, cleartext, SCRAM-SHA-256
 
-SCRAM rides pure-Ruby SHA-256 / HMAC / PBKDF2 (`pg/scram.rb`) rather
-than `sp_crypto`: every sp_crypto entry point is `const char *` with
-strlen semantics, and SCRAM's intermediate keys are raw 32-byte digests
-that routinely contain NULs — they'd silently truncate
-(matz/spinel#1779 asks for explicit-length variants). Compiled by
-spinel the pure version is native-code speed, and auth runs once per
-connection, so PBKDF2's 4096 iterations don't matter. The crypto is
-pinned to published vectors (FIPS 180-4, RFC 4231, the full RFC 7677
-SCRAM exchange) in the dual-runtime parity lane, and the live lane
-authenticates against a real PostgreSQL 17 with `--auth=scram-sha-256`
-— including rejecting a wrong password.
+SCRAM uses pure-Ruby SHA-256, HMAC and PBKDF2 (`pg/scram.rb`).
+Its intermediate keys are raw 32-byte digests that can contain NULs.
+Early versions of Spinel's `sp_crypto` truncated them at the first NUL.
+Spinel [fixed that](https://github.com/matz/spinel/issues/1779).
+The tests on both runtimes use published vectors (FIPS 180-4, RFC 4231
+and the full RFC 7677 SCRAM exchange). The live test starts PostgreSQL
+with `--auth=scram-sha-256` and checks both a good and a bad password.
 
-MD5 auth is deliberately not implemented (ledgered; servers have
-defaulted to SCRAM since PG 14).
+The client doesn't implement MD5 auth. PostgreSQL has defaulted to
+[SCRAM for new passwords](https://www.postgresql.org/docs/14/release-14.html) since 14.
 
 ## Tests
 
@@ -461,10 +480,10 @@ spin test    # wire, scram + client lanes also run under CRuby and must match
 The live lanes (`live_test`, `live_scram_test`, `live_extended_test`,
 `live_errors_test`, `live_copy_test`, `live_overlap_test`,
 `live_cmd_tuples_test`, `live_merge_test`, `live_returning_test`,
-`live_conninfo_test`)
+`live_conninfo_test`, `live_zero_col_test`)
 initdb throwaway instances on private ports and tear them down; they need
 `initdb`/`pg_ctl`/`postgres` on PATH (brew:
-`/opt/homebrew/opt/postgresql@17/bin`). Snapshots committed.
+`/opt/homebrew/opt/postgresql@18/bin`). Snapshots committed.
 
 The command-status and tuple-count cases in `test/support/cmd_tuples_cases.rb`
 also run through the pg gem: require that file and call
@@ -480,16 +499,18 @@ repeat a helper on the same database.
 
 `ruby test/support/conninfo_oracle.rb` checks the expectations in
 `test/support/conninfo_cases.rb` and the keyword cases against libpq
-itself through the pg gem. `test/support/conninfo_live_cases.rb` prints
-the same lines through the pg gem as `live_conninfo_test` prints here.
+itself through the pg gem. The shared cases in
+`test/support/conninfo_live_cases.rb` print the same lines through the
+pg gem and spinel-pg. `live_conninfo_test` adds spinel-pg-only cases.
 
 The structured-error cases in `test/support/error_cases.rb` also run through
 the pg gem: require that file and call `run_live_errors(connection, true)`
 against a disposable UTF8/C-locale database. It prints classes and all 18
 diagnostic fields for comparison with spinel-pg on the same server. The
-serialization, deadlock, lock and cancellation cases inject SQLSTATE with
-`RAISE`; the other violations use real failing statements. To install the
-oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_config`.
+serialization, deadlock, lock, cancellation, unknown-code and custom
+diagnostic cases inject SQLSTATE with `RAISE`. The other violations use
+real failing statements. To build the gem against Homebrew's libpq, run
+`gem install pg --platform=ruby -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_config`.
 
 ## v0.1 exclusion ledger
 
@@ -498,14 +519,13 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
   cache.
 - **Error compatibility**: a subset of the gem's SQLSTATE classes;
   diagnostic results expose fields, not the full `PG::Result` API. Messages
-  keep the client's existing format, and local errors remain untyped.
-- **MD5 auth**, **TLS/sslmode** (sp_net TLS = matz/spinel#1054),
+  keep the client's existing format. Local errors such as an invalid
+  column index can raise `ArgumentError`.
+- **MD5 auth**, **TLS** (see [connection settings](#connection-strings)),
   **client-streaming COPY** (`COPY ... FROM STDIN` and `COPY ... TO STDOUT`
-  are refused without breaking the session, raising
-  `PG::FeatureNotSupported` unless a real server error arrives instead;
-  server-side file `COPY` is not refused), **LISTEN/NOTIFY**,
-  **portals/cursors**, **binary format results**, **connection
-  pooling**.
+  are [refused](#server-errors), while server-side file `COPY` works),
+  **LISTEN/NOTIFY callbacks**, **named portals and cursor APIs**,
+  **binary format results**, **connection pooling**.
 - Multi-statement `exec` strings: last result wins.
 - Connection settings: no TLS, multi-host lists, service or password
   files; `connect_timeout` and keepalives are accepted but not applied.
@@ -516,9 +536,10 @@ oracle: `gem install pg -- --with-pg-config=/opt/homebrew/opt/libpq/bin/pg_confi
 
 ## Spinel notes
 
-- matz/spinel#1778 — `String#include?` truncates at NUL bytes; tests
-  use a byte-exact scan for wire assertions.
-- matz/spinel#1779 — sp_crypto explicit-length variants (found here).
+- matz/spinel#1778 — `String#include?` used to truncate at NUL bytes.
+  Tests still use a byte-exact scan for wire assertions.
+- matz/spinel#1779 — `sp_crypto` now uses byte lengths for hash, HMAC
+  and PBKDF2 inputs.
 - matz/spinel#11269 — on builds before it, a unix-socket read holds its
   worker and the other green threads wait; `unix_overlap` in
   `live_test` checks it (found here).

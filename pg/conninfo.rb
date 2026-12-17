@@ -99,9 +99,24 @@ class PgConnInfo
       order = given.length == 5 ? FIVE_ORDER : GEM_ORDER
       given.each_with_index { |v, i| info.set(order[i], v.to_s) if !v.nil? && order[i] != "tty" }
     end
-    info.set_all(args[args.length - 1]) if trailing
-    info.set_all(settings)
-    info
+    # A trailing Hash plus separate keywords is our own form. Keep
+    # applying the two in argument order.
+    if trailing && !settings.empty?
+      return info.set_all(args[args.length - 1]).set_all(settings)
+    end
+    # Spinel can turn an indifferent Hash into a plain Hash at **h.
+    # Its String keys survive. Keep argument order for any such
+    # keywords, even when the caller supplied a plain Hash.
+    if settings.keys.any? { |key| key.is_a?(String) }
+      return info.set_all(settings)
+    end
+    # The gem merges into the parsed Symbol keys before libpq sees
+    # the names as strings. Updating :sslmode keeps its position,
+    # while an indifferent Hash's "sslmode" appends a separate entry.
+    options = trailing ? args[args.length - 1] : settings
+    parsed = {}
+    info.keys.each { |key| parsed[key.to_sym] = info[key] }
+    info.set_all(parsed.merge(options.transform_keys(&:to_sym)))
   end
 
   def initialize

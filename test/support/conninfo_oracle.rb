@@ -3,6 +3,7 @@
 # CRuby. It loads the gem, not this package:
 #
 #   ruby test/support/conninfo_oracle.rb
+#   ruby test/support/conninfo_oracle.rb --active-support  # also check Rails Hash subclasses
 #
 # Nothing connects: each resolution case starts a connection to a
 # non-routable hostaddr (or a missing socket) and reads what libpq
@@ -39,28 +40,48 @@ env_names << "PGREQUIRESSL"
 
 # PQconninfoParse doesn't apply environment defaults. Read sslmode
 # from the connection, as a string option, a keyword and a host argument.
-CONNINFO_SSLMODE.each_slice(3) do |input, vars, mode|
+def oracle_sslmode(forms, vars, mode, env_names, keywords: nil)
   saved = ENV.to_h
   env_names.each { |n| ENV.delete(n) }
   ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
   ENV["PGHOSTADDR"] = "192.0.2.1"
   conninfo_set_env(vars)
-  key, value = input.split("=", 2)
-  forms = [[input], [{key => value}]]
-  forms << [value, 5432] if key == "host"
   forms.each do |args|
     begin
-      c = PG::Connection.connect_start(*args)
+      c = keywords ? PG::Connection.connect_start(*args, **keywords) : PG::Connection.connect_start(*args)
       got = c.conninfo_hash[:sslmode]
       c.finish
     rescue PG::ConnectionBad => e
       raise unless e.message.include?("sslmode")
       got = "refused"
     end
-    oracle_check("sslmode", args.inspect + " / " + vars, mode.empty? ? "prefer" : mode, got)
+    label = args.inspect + (keywords ? " **" + keywords.inspect : "")
+    oracle_check("sslmode", label + " / " + vars, mode.empty? ? "prefer" : mode, got)
   end
 ensure
   ENV.replace(saved)
+end
+
+CONNINFO_SSLMODE.each_slice(3) do |input, vars, mode|
+  key, value = input.split("=", 2)
+  forms = [[input], [{key => value}]]
+  forms << [value, 5432] if key == "host"
+  oracle_sslmode(forms, vars, mode, env_names)
+end
+
+CONNINFO_SSLMODE_ENVS.each do |vars|
+  each_mixed_sslmode do |args, settings, mode|
+    oracle_sslmode([args], vars, mode, env_names, keywords: settings.empty? ? nil : settings)
+  end
+end
+
+if ARGV.include?("--active-support")
+  require_relative "conninfo_rails_cases"
+  each_rails_sslmode do |input, hash, want, _, legacy_env|
+    vars = legacy_env ? "PGREQUIRESSL=" + legacy_env : ""
+    oracle_sslmode([[input, hash]], vars, want, env_names)
+    oracle_sslmode([[input]], vars, want, env_names, keywords: hash)
+  end
 end
 
 os_user = Etc.getpwuid.name

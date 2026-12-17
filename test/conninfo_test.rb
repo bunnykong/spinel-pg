@@ -125,6 +125,16 @@ while i < CONNINFO_SSLMODE.length
   i += 3
 end
 
+CONNINFO_SSLMODE_ENVS.each do |vars|
+  ci_clear_env
+  conninfo_set_env(vars)
+  each_mixed_sslmode do |args, settings, want, keyword_mode|
+    info = PgConnInfo.from_args(args, settings)
+    label = args.inspect + " / " + settings.inspect + " / " + vars
+    ci_check("mixed sslmode " + label, ci_sslmode(info, keyword_mode || want))
+  end
+end
+
 mismatches = 0
 i = 0
 while i < CONNINFO_RESOLVE.length
@@ -184,6 +194,9 @@ ci_check("args_string_and_hash", ci_args(["host=a", {dbname: "b"}], {}) == "dbna
 ci_check("args_hash_overrides_positional", ci_args(["db", 5432, {port: 6000, sslmode: "require"}], {}) ==
   "host=[db] port=[6000] sslmode=[require]")
 ci_check("args_keywords_override_hash", ci_args(["db", {port: 6000}], {port: 7000}) == "host=[db] port=[7000]")
+# A trailing Hash and separate keywords are this client's own form.
+ci_check("args_aliases_after_hash", ci_args(["db", {sslmode: "allow"}], {requiressl: "0", sslmode: "require"}) ==
+  "host=[db] sslmode=[require]")
 ci_check("args_four_and_hash", ci_args(["db", 5432, nil, nil, {dbname: "x"}], {}) == "dbname=[x] host=[db] port=[5432]")
 ci_check("args_five_and_hash", ci_args(["db", 5432, "app", "u", "pw", {sslmode: "disable"}], {}) ==
   "user=[u] password=[pw] dbname=[app] host=[db] port=[5432] sslmode=[disable]")

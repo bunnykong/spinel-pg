@@ -9,6 +9,7 @@
 #
 # Only placeholder passwords. A refusal prints "refused": the classes
 # differ for auth failures (see README, Server errors).
+require_relative "conninfo_cases"
 
 # Every PG* variable is cleared first, so none inherited (an empty
 # PGCHANNELBINDING, which libpq 18 refuses) changes what connects.
@@ -33,6 +34,15 @@ def live_try(label, conninfo)
   rescue PG::Error
     puts label + " refused"
   end
+end
+
+def live_ssl_keywords(label, input, settings)
+  c = PG.connect(input, **settings)
+  puts label + " ssl=" + c.exec("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").getvalue(0, 0).to_s
+  c.close
+rescue PG::ConnectionBad => e
+  raise unless e.message.include?("TLS is not implemented") || e.message.include?("server does not support SSL")
+  puts label + " refused"
 end
 
 def run_live_conninfo(port, dir, password, password_in_uri)
@@ -111,5 +121,25 @@ def run_live_conninfo(port, dir, password, password_in_uri)
   ["disable", "allow", "prefer", "require"].each do |mode|
     live_try("sslmode_" + mode.ljust(7), "postgresql://" + creds + "127.0.0.1:" + p + "/postgres?application_name=" + mode + "&sslmode=" + mode)
   end
+  # The server has SSL off. The merged options require TLS for the
+  # first call and prefer it for the second.
+  url = "postgres://" + creds + "127.0.0.1:" + p + "/postgres"
+  begin
+    live_show("mixed_url   ", PG.connect(url + "?sslmode=require", requiressl: "1", sslmode: "disable"))
+  rescue PG::ConnectionBad
+    puts "mixed_url    refused"
+  end
+  s = "host=127.0.0.1 port=" + p + " dbname=postgres user=spinel_test password='" + password + "'"
+  c = PG.connect(s + " sslmode=disable", requiressl: "0", sslmode: "require")
+  puts "mixed_pairs  ssl=" + c.exec("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").getvalue(0, 0).to_s
+  c.close
+  # The same inputs with an indifferent Hash forwarded as keywords.
+  a = CiStringKeys.new.update("requiressl" => "0", "sslmode" => "require")
+  b = CiStringKeys.new.update("requiressl" => "1", "sslmode" => "disable")
+  live_ssl_keywords("string_pairs", s + " sslmode=disable", a)
+  live_ssl_keywords("string_url  ", url + "?sslmode=require", b)
+  ENV["PGREQUIRESSL"] = "1"
+  live_ssl_keywords("string_env  ", url + "?sslmode=require", a)
+  ENV.delete("PGREQUIRESSL")
   live_try("wrong_pw    ", "postgresql://spinel_test:wrong-placeholder@127.0.0.1:" + p + "/postgres")
 end

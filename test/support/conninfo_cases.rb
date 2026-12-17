@@ -131,6 +131,83 @@ CONNINFO_SSLMODE = [
   "requiressl=1", "PGREQUIRESSL=0;PGSSLMODE=disable", "require",
 ]
 
+# An explicit mode stays ahead of either environment variable.
+CONNINFO_SSLMODE_ENVS = ["", "PGSSLMODE=require", "PGREQUIRESSL=1", "PGSSLMODE=disable;PGREQUIRESSL=1"]
+
+# The two Hash behaviors that affect the gem's merge, without a Rails
+# dependency. conninfo_oracle.rb --active-support also checks Rails itself.
+class CiStringKeys < Hash
+  def transform_keys(&block)
+    super(&block).transform_keys(&:to_s)
+  end
+end
+
+class CiInheritedOptions < Hash
+  def each(&block)
+    {requiressl: "0"}.merge(self).each(&block)
+  end
+end
+
+# Arguments, keywords and the mode libpq reads after the gem's merge.
+# A fourth value gives this driver's mode when keywords with a String
+# key keep argument order instead.
+def each_mixed_sslmode
+  url = "postgres://u:p@127.0.0.1:5432/postgres"
+  s = "host=127.0.0.1 port=5432 dbname=postgres user=u password=p"
+  yield [url + "?sslmode=require"], {requiressl: "1", sslmode: "disable"}, "require"
+  yield [s + " sslmode=disable"], {requiressl: "0", sslmode: "require"}, "prefer"
+
+  # In the string alone, the last occurrence wins.
+  yield ["sslmode=disable requiressl=1"], {}, "require"
+  yield [url + "?requiressl=1&sslmode=disable"], {}, "disable"
+  yield ["requiressl=1 sslmode=require requiressl=0"], {}, "prefer"
+  yield [url + "?sslmode=disable&requiressl=1&sslmode=allow"], {}, "allow"
+
+  # With no mode in the string, keyword order decides. The gem turns
+  # String keys into Symbols, keeping the first position of a repeat.
+  yield [], {requiressl: "1", sslmode: "disable"}, "disable"
+  yield [], {sslmode: "disable", requiressl: "1"}, "require"
+  yield ["host=db"], {requiressl: "0", sslmode: "require"}, "require"
+  yield [], {"sslmode" => "allow", requiressl: "1", sslmode: "disable"}, "require", "disable"
+  yield [], {"requiressl" => "0", sslmode: "disable", requiressl: "1"}, "disable", "require"
+  yield [], {requiressl: "1", "sslmode" => "disable", sslmode: "require"}, "require"
+
+  # Either spelling in the string leaves just sslmode. A keyword
+  # sslmode updates it in place, while requiressl goes at the end.
+  yield ["requiressl=1"], {sslmode: "disable"}, "disable"
+  yield ["sslmode=disable"], {requiressl: "1"}, "require"
+  yield ["requiressl=0"], {requiressl: "1", sslmode: "disable"}, "require"
+  yield [url + "?requiressl=1"], {sslmode: "require", requiressl: "0"}, "prefer"
+  yield ["sslmode=require"], {sslmode: "disable", requiressl: "1"}, "require"
+  yield ["sslmode=allow requiressl=0"], {requiressl: "1x", sslmode: "disable"}, "require"
+  yield [url + "?requiressl=1&sslmode=disable"], {sslmode: "require", requiressl: "0"}, "prefer"
+  yield [url + "?ssl=true"], {requiressl: "0", sslmode: "require"}, "prefer"
+  yield ["sslmode=''"], {"requiressl" => "1", "sslmode" => "disable"}, "require", "disable"
+  yield ["sslmode=require"], {"requiressl" => "1", sslmode: "require", requiressl: "0"}, "prefer"
+  yield ["sslmode=require", {requiressl: "1", sslmode: "disable"}], {}, "require"
+
+  # String keys append after the parsed Symbol. Inherited defaults
+  # visible to each are absent from the transformed Hash.
+  a = CiStringKeys.new.update("requiressl" => "0", "sslmode" => "require")
+  b = CiStringKeys.new.update("requiressl" => "1", "sslmode" => "disable")
+  yield [s + " sslmode=disable", a], {}, "require"
+  yield [url + "?sslmode=require"], b, "disable"
+  child = CiInheritedOptions.new.update(sslmode: "require", application_name: "web")
+  yield ["sslmode=disable", child], {}, "require"
+  yield ["sslmode=require"], CiInheritedOptions.new.update(application_name: "web"), "require"
+
+  # Forwarded indifferent hashes keep String keys even when the class
+  # is lost. Check both calls and the URL with PGREQUIRESSL set.
+  yield [s + " sslmode=disable"], a, "require"
+  yield [url + "?sslmode=require"], a, "require"
+
+  # Any String key, even an unrelated one, keeps keyword order.
+  # The same Hash as a positional argument gets the gem's merge.
+  mixed = {requiressl: "0", sslmode: "require", "application_name" => "web"}
+  yield ["sslmode=disable"], mixed, "prefer", "require"
+  yield ["sslmode=disable", mixed], {}, "prefer"
+end
+
 def conninfo_set_env(vars)
   vars.split(";").each do |pair|
     eq = pair.index("=").to_i

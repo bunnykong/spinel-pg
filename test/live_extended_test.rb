@@ -5,6 +5,7 @@
 # instance doesn't start (rather than talk to whatever else holds the
 # port), and stops it even when a query raises.
 require "pg"
+require_relative "support/local_server"
 
 module XqShell
   ffi_func :sp_net_shell_capture, [:str, :int], :binstr

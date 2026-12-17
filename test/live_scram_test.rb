@@ -4,6 +4,7 @@
 # (committed snapshot).
 require "pp"
 require "pg"
+require_relative "support/local_server"
 
 class LiveBox
   def initialize(conn)

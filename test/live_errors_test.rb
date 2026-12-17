@@ -1,6 +1,7 @@
 # Structured errors on real PostgreSQL; a committed Spinel snapshot.
 # Like the other live lanes, owns a throwaway UTF8/C-locale trust server.
 require "pg"
+require_relative "support/local_server"
 require_relative "support/error_cases"
 
 module ErrorShell

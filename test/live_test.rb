@@ -4,6 +4,7 @@
 # down at the end. Needs initdb/pg_ctl/postgres on PATH (brew:
 # /opt/homebrew/opt/postgresql@17/bin).
 require "pg"
+require_relative "support/local_server"
 
 module PgShell
   ffi_func :sp_net_shell_capture, [:str, :int], :binstr

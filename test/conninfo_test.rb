@@ -1,6 +1,6 @@
 # Connection settings, dual-runtime. PG.parse_conninfo against what
 # libpq 18's PQconninfoParse returns for each case; PG* variables and
-# defaults against what libpq resolves (both tables are in
+# defaults against what libpq resolves (the tables are in
 # test/support/conninfo_cases.rb, which test/support/conninfo_oracle.rb
 # checks against libpq); then the string-plus-keywords forms, what is
 # refused, what is redacted, and the StartupMessage the settings make.
@@ -61,8 +61,7 @@ def ci_refusal(info_source)
   msg
 end
 
-ENV_NAMES = [""]
-ENV_NAMES.delete_at(0)
+ENV_NAMES = ["PGREQUIRESSL"]
 k = 1
 while k < PgConnInfo::KEYWORDS.length
   ENV_NAMES.push(PgConnInfo::KEYWORDS[k]) if PgConnInfo::KEYWORDS[k] != "-"
@@ -98,14 +97,39 @@ ci_check("keys_are_copies", changed.keys.join(",") == "password,host" && !change
 
 # -- resolution: explicit, then PG* variables, then libpq's defaults -------
 
+def ci_sslmode(info, want)
+  return false unless info.present?("sslmode") == (want != "")
+  return false unless info.setting("sslmode") == (want == "refused" ? "" : want)
+  begin
+    info.check!
+    want != "require" && want != "refused"
+  rescue PG::ConnectionBad => e
+    (want == "require" && e.message.include?("TLS is not implemented")) ||
+      (want == "refused" && e.message.include?("sslmode is empty"))
+  end
+end
+
+i = 0
+while i < CONNINFO_SSLMODE.length
+  ci_clear_env
+  input = CONNINFO_SSLMODE[i]
+  conninfo_set_env(CONNINFO_SSLMODE[i + 1])
+  want = CONNINFO_SSLMODE[i + 2]
+  pair = input.split("=", 2)
+  label = input + " / " + CONNINFO_SSLMODE[i + 1]
+  ci_check("sslmode string " + label, ci_sslmode(PG.parse_conninfo(input), want))
+  ci_check("sslmode keyword " + label, ci_sslmode(PgConnInfo.from_args([], {pair[0] => pair[1]}), want))
+  if pair[0] == "host"
+    ci_check("sslmode positional " + label, ci_sslmode(PgConnInfo.from_args([pair[1], 5432], {}), want))
+  end
+  i += 3
+end
+
 mismatches = 0
 i = 0
 while i < CONNINFO_RESOLVE.length
   ci_clear_env
-  CONNINFO_RESOLVE[i + 1].split(";").each do |pair|
-    eq = pair.index("=").to_i
-    ENV[pair[0, eq]] = pair[eq + 1, pair.length - eq - 1]
-  end
+  conninfo_set_env(CONNINFO_RESOLVE[i + 1])
   got = ci_resolved(PG.parse_conninfo(CONNINFO_RESOLVE[i]))
   if got != CONNINFO_RESOLVE[i + 2]
     puts "MISMATCH " + CONNINFO_RESOLVE[i] + " / " + CONNINFO_RESOLVE[i + 1] + " => " + got
@@ -211,10 +235,7 @@ mismatches = 0
 i = 0
 while i < CONNINFO_REFUSED.length
   ci_clear_env
-  CONNINFO_REFUSED[i + 1].split(";").each do |pair|
-    eq = pair.index("=").to_i
-    ENV[pair[0, eq]] = pair[eq + 1, pair.length - eq - 1]
-  end
+  conninfo_set_env(CONNINFO_REFUSED[i + 1])
   if ci_refusal(CONNINFO_REFUSED[i]) == ""
     puts "ACCEPTED " + CONNINFO_REFUSED[i] + " / " + CONNINFO_REFUSED[i + 1]
     mismatches += 1

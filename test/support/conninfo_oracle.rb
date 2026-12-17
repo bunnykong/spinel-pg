@@ -35,6 +35,34 @@ while i < CONNINFO_CASES.length
 end
 
 env_names = PG::Connection.conndefaults.map { |h| h[:envvar] }.compact
+env_names << "PGREQUIRESSL"
+
+# PQconninfoParse doesn't apply environment defaults. Read sslmode
+# from the connection, as a string option, a keyword and a host argument.
+CONNINFO_SSLMODE.each_slice(3) do |input, vars, mode|
+  saved = ENV.to_h
+  env_names.each { |n| ENV.delete(n) }
+  ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
+  ENV["PGHOSTADDR"] = "192.0.2.1"
+  conninfo_set_env(vars)
+  key, value = input.split("=", 2)
+  forms = [[input], [{key => value}]]
+  forms << [value, 5432] if key == "host"
+  forms.each do |args|
+    begin
+      c = PG::Connection.connect_start(*args)
+      got = c.conninfo_hash[:sslmode]
+      c.finish
+    rescue PG::ConnectionBad => e
+      raise unless e.message.include?("sslmode")
+      got = "refused"
+    end
+    oracle_check("sslmode", args.inspect + " / " + vars, mode.empty? ? "prefer" : mode, got)
+  end
+ensure
+  ENV.replace(saved)
+end
+
 os_user = Etc.getpwuid.name
 i = 0
 while i < CONNINFO_RESOLVE.length
@@ -43,10 +71,7 @@ while i < CONNINFO_RESOLVE.length
   saved = ENV.to_h
   env_names.each { |n| ENV.delete(n) }
   ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
-  CONNINFO_RESOLVE[i + 1].split(";").each do |pair|
-    eq = pair.index("=")
-    ENV[pair[0, eq]] = pair[eq + 1..]
-  end
+  conninfo_set_env(CONNINFO_RESOLVE[i + 1])
   # The gem names the program as fallback_application_name unless one is given.
   conninfo = input
   if !input.include?("fallback_application_name")
@@ -82,10 +107,7 @@ while i < CONNINFO_REFUSED.length
   saved = ENV.to_h
   env_names.each { |n| ENV.delete(n) }
   ENV["PGPASSFILE"] = "/nonexistent/conninfo-oracle-pgpass"
-  CONNINFO_REFUSED[i + 1].split(";").each do |pair|
-    eq = pair.index("=")
-    ENV[pair[0, eq]] = pair[eq + 1..]
-  end
+  conninfo_set_env(CONNINFO_REFUSED[i + 1])
   got = "accepted"
   begin
     c = PG::Connection.connect_start(input.include?("hostaddr") ? input : input + " hostaddr=192.0.2.1")

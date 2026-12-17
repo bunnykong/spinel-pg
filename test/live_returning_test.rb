@@ -1,6 +1,7 @@
 # MERGE ... RETURNING command status and tuple count. Needs PostgreSQL 17 or
 # newer and reports a skip on an older server.
 require "pg"
+require_relative "support/local_server"
 require_relative "support/cmd_tuples_cases"
 
 module ReturningShell

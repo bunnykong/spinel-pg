@@ -268,9 +268,8 @@ PG.connect(ENV["DATABASE_URL"]) { |conn| conn.exec("SELECT 1") }   # closes conn
 Positional arguments follow the gem's order (host, port, options, tty,
 dbname, user, password), except that five keep this client's order.
 The client ignores tty. A trailing Hash overrides positional arguments
-and doesn't count toward the five. Keywords override both. Five alone
-read no environment. With a Hash or keywords they resolve like the
-other forms.
+and doesn't count toward the five. Keywords override both. With a Hash
+or keywords, five positional arguments resolve like the other forms.
 
 As in the gem, a single string with no `=` or `://` is a host, and `nil`
 or `""` names the empty host. With `DATABASE_URL` unset,
@@ -290,10 +289,14 @@ As in libpq, a setting given as an empty string counts as
 given: `host=''` takes the default, not `PGHOST`. A `hostaddr`, which
 must be a numeric IP address, is where the client connects.
 
-The environment variable for `sslmode` is `PGSSLMODE`. The client ignores
-the deprecated `PGREQUIRESSL` variable ([#33](https://github.com/roundhouse-rb/spinel-pg/issues/33)). In a connection string,
-`requiressl=1` means `sslmode=require`. Five positional arguments alone
-read no environment, so `PGSSLMODE` doesn't apply to them.
+The environment variable for `sslmode` is `PGSSLMODE`. If neither the
+arguments nor `PGSSLMODE` set `sslmode`, a value starting with `1` in the
+deprecated `PGREQUIRESSL` variable means `sslmode=require`. In a connection
+string, `requiressl=1` means `sslmode=require`.
+
+Five positional arguments alone follow spinel-pg's own rule, since libpq
+has no such form. The client reads only `PGSSLMODE` and its fallback
+`PGREQUIRESSL`. If the mode requires TLS, the client refuses the connection.
 
 `options` and `application_name` travel in the StartupMessage, so
 `options: "-c TimeZone=UTC -c search_path=app,public"` costs no round
